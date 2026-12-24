@@ -1,0 +1,66 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "z15716792879-cell/quiz-doctor"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn check_questions(Array[Question], Options) -> Report
+
+pub fn check_quiz(String, Options) -> Report
+
+pub fn default_options() -> Options
+
+pub fn parse_quiz(String) -> Array[Question]
+
+pub fn render_report(Report) -> String
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Issue {
+  question_index : Int32
+  kind : IssueKind
+  message : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum IssueKind {
+  EmptyStem
+  TooFewOptions
+  MissingAnswer
+  AnswerNotInOptions
+  DuplicateQuestion
+  DuplicateOption
+  MissingExplanation
+}
+pub fn IssueKind::label(Self) -> String
+pub fn IssueKind::name(Self) -> String
+pub fn IssueKind::suggestion(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Options {
+  min_options : Int32
+  require_explanation : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Question {
+  index : Int32
+  stem : String
+  options : Array[String]
+  answer : String
+  explanation : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Report {
+  question_count : Int32
+  issues : Array[Issue]
+}
+
+// Type aliases
+
+// Traits
