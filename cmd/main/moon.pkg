@@ -1,0 +1,5 @@
+import {
+  "z15716792879-cell/quiz-doctor" @lib,
+}
+
+pkgtype(kind: "executable")
