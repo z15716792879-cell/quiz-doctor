@@ -391,6 +391,7 @@ test "check 手工构造小写答案归一化" {
     answer: "a b",
     explanation: "略",
     duplicate_labels: "",
+    conflicting_answers: "",
   }
   let report = @quiz-doctor.check_questions([q], @quiz-doctor.default_options())
   assert_eq(report.issues.length(), 0)
@@ -409,6 +410,7 @@ test "compute_stats index 重复时 clean 不高估" {
       answer: "A",
       explanation: "略",
       duplicate_labels: "",
+      conflicting_answers: "",
     }
   }
   let qs = [mk("第一题"), mk("第二题")]
@@ -427,11 +429,154 @@ test "compute_stats index 重复时 clean 不高估" {
 }
 
 ///|
-test "check min_options 钳制到 0..8" {
+test "check min_options 钳制到 0..26" {
   let content = "1. 题干\nA. 甲\nB. 乙\nC. 丙\nD. 丁\nE. 戊\nF. 己\nG. 庚\nH. 辛\n答案：A\n解析：略\n"
   let report = @quiz-doctor.check_quiz(content, {
     min_options: 99,
     require_explanation: true,
   })
+  // 钳制到 26 后 8 个选项仍不足（而非按 99 误报或溢出）
+  assert_true(kinds_of(report).contains("too-few-options"))
+}
+
+///|
+test "parse_quiz 同行选项与题干内嵌选项" {
+  let qs = @quiz-doctor.parse_quiz(
+    "1. 首都是？\nA. 上海 B. 北京 C. 广州 D. 深圳\n答案：B\n解析：略\n\n2. 1+1等于？ A. 1 B. 2 C. 3 D. 4\n答案：B\n解析：略\n",
+  )
+  assert_eq(qs.length(), 2)
+  assert_eq(qs[0].options.length(), 4)
+  assert_eq(qs[0].options[1], "北京")
+  assert_eq(qs[1].stem, "1+1等于？")
+  assert_eq(qs[1].options[3], "4")
+  let report = @quiz-doctor.check_questions(qs, @quiz-doctor.default_options())
   assert_eq(report.issues.length(), 0)
+}
+
+///|
+test "parse_quiz Markdown 与全角空格" {
+  let content = "### 1. 首都是？\n- A. 上海\n- **B.** 北京\n\u{3000}C. 广州\n- D. 深圳\n> 答案：B\n> 解析：略\n"
+  let qs = @quiz-doctor.parse_quiz(content)
+  assert_eq(qs.length(), 1)
+  assert_eq(qs[0].options.length(), 4)
+  assert_eq(qs[0].answer, "B")
+}
+
+///|
+test "check 判断与填空文本答案不误报" {
+  let content = "1. 地球是圆的。\n答案：对\n解析：略\n\n2. 中国的首都是____。\n答案：北京\n解析：略\n\n3. 太阳从东边升起。\nA. 正确\nB. 错误\n答案：对\n解析：略\n"
+  let report = @quiz-doctor.check_quiz(content, @quiz-doctor.default_options())
+  assert_eq(report.issues.length(), 0)
+  let qs = @quiz-doctor.parse_quiz(content)
+  let stats = @quiz-doctor.compute_stats(qs, report)
+  assert_eq(stats.single_choice, 3)
+  assert_eq(stats.missing_answer, 0)
+  assert_eq(stats.answer_counts[0], 1)
+}
+
+///|
+test "check 文本答案不在选项被检出" {
+  let content = "1. 首都是？\nA. 上海\nB. 北京\nC. 广州\nD. 深圳\n答案：南京\n解析：略\n"
+  let kinds = kinds_of(
+    @quiz-doctor.check_quiz(content, @quiz-doctor.default_options()),
+  )
+  assert_true(kinds.contains("answer-not-in-options"))
+  let ok = @quiz-doctor.check_quiz(
+    "1. 首都是？\nA. 上海\nB. 北京\nC. 广州\nD. 深圳\n答案：北京\n解析：略\n",
+    @quiz-doctor.default_options(),
+  )
+  assert_eq(ok.issues.length(), 0)
+}
+
+///|
+test "parse_quiz 文末答案汇总" {
+  let content = "1. 甲题\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n解析：略\n\n2. 乙题\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n解析：略\n\n3. 丙题\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n解析：略\n\n参考答案\n1-3：BAC\n"
+  let qs = @quiz-doctor.parse_quiz(content)
+  assert_eq(qs.length(), 3)
+  assert_eq(qs[0].answer, "B")
+  assert_eq(qs[1].answer, "A")
+  assert_eq(qs[2].answer, "C")
+  let inline = @quiz-doctor.parse_quiz(
+    "1. 甲题\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n2. 乙题\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n参考答案：1.B 2.A\n",
+  )
+  assert_eq(inline[0].answer, "B")
+  assert_eq(inline[1].answer, "A")
+}
+
+///|
+test "check 答案冲突被检出且保留先到" {
+  let content = "1. 首都是？\nA. 上海\nB. 北京\nC. 广州\nD. 深圳\n答案：B\n答案：C\n解析：略\n"
+  let qs = @quiz-doctor.parse_quiz(content)
+  assert_eq(qs[0].answer, "B")
+  assert_eq(qs[0].conflicting_answers, "C")
+  let kinds = kinds_of(
+    @quiz-doctor.check_quiz(content, @quiz-doctor.default_options()),
+  )
+  assert_true(kinds.contains("conflicting-answer"))
+}
+
+///|
+test "parse_quiz 故选详解与英文前缀" {
+  let qs = @quiz-doctor.parse_quiz(
+    "1. 首都是？\nA. 上海\nB. 北京\nC. 广州\nD. 深圳\n故选：B\n【详解】北京是首都。\n\n2. Capital?\nA. Shanghai\nB. Beijing\nC. Guangzhou\nD. Shenzhen\nAnswer: B\nExplanation: Beijing.\n",
+  )
+  assert_eq(qs[0].answer, "B")
+  assert_eq(qs[0].explanation, "北京是首都。")
+  assert_eq(qs[1].answer, "B")
+  assert_eq(qs[1].explanation, "Beijing.")
+}
+
+///|
+test "parse_quiz Q编号中文编号与括号选项" {
+  let qs = @quiz-doctor.parse_quiz(
+    "Q1. 首都是？\n【A】上海\n【B】北京\n【C】广州\n【D】深圳\n答案：B\n解析：略\n\n二、1+1等于？\nA. 1\nB. 2\nC. 3\nD. 4\n答案：B\n解析：略\n",
+  )
+  assert_eq(qs.length(), 2)
+  assert_eq(qs[0].options[1], "北京")
+  assert_eq(qs[1].stem, "1+1等于？")
+}
+
+///|
+test "parse_quiz 解析枚举不误拆题" {
+  let content = "1. 首都是？\nA. 上海\nB. 北京\nC. 广州\nD. 深圳\n答案：B\n解析：理由如下：\n1. 北京是首都\n2. 上海是直辖市\nA. 上海不是首都\n\n2. 1+1等于？\nA. 1\nB. 2\nC. 3\nD. 4\n答案：B\n解析：略\n"
+  let qs = @quiz-doctor.parse_quiz(content)
+  assert_eq(qs.length(), 2)
+  assert_eq(qs[1].stem, "1+1等于？")
+  assert_eq(qs[0].duplicate_labels, "")
+}
+
+///|
+test "parse_quiz 题干内嵌答案与超H选项" {
+  let qs = @quiz-doctor.parse_quiz(
+    "1. 首都是（ B ）？\nA. 上海\nB. 北京\nC. 广州\nD. 深圳\n解析：略\n\n2. 选出质数\nA. 2\nB. 3\nC. 5\nD. 7\nE. 11\nF. 13\nG. 17\nH. 19\nI. 23\nJ. 29\n答案：ABCDEFGHIJ\n解析：略\n",
+  )
+  assert_eq(qs[0].answer, "B")
+  assert_eq(qs[1].options.length(), 10)
+  let report = @quiz-doctor.check_questions(qs, @quiz-doctor.default_options())
+  assert_eq(report.issues.length(), 0)
+  let stats = @quiz-doctor.compute_stats(qs, report)
+  assert_eq(stats.answer_counts.length(), 26)
+  assert_eq(stats.answer_counts[9], 1)
+}
+
+///|
+test "parse_quiz Markdown 表格题库" {
+  let content = "| 题号 | 题干 | A | B | C | D | 答案 | 解析 |\n|---|---|---|---|---|---|---|---|\n| 1 | 首都是？ | 上海 | 北京 | 广州 | 深圳 | B | 北京是首都 |\n| 2 | 1+1等于？ | 1 | 2 | 3 | 4 | B | 略 |\n"
+  let qs = @quiz-doctor.parse_quiz(content)
+  assert_eq(qs.length(), 2)
+  assert_eq(qs[0].stem, "首都是？")
+  assert_eq(qs[0].options[1], "北京")
+  assert_eq(qs[0].answer, "B")
+  assert_eq(qs[0].explanation, "北京是首都")
+  let report = @quiz-doctor.check_questions(qs, @quiz-doctor.default_options())
+  assert_eq(report.issues.length(), 0)
+}
+
+///|
+test "parse_quiz 答案在选项前与多段解析保留" {
+  let qs = @quiz-doctor.parse_quiz(
+    "1. 首都是？\n答案：B\nA. 上海\nB. 北京\nC. 广州\nD. 深圳\n解析：第一版。\n解析：第二版。\n",
+  )
+  assert_eq(qs[0].options.length(), 4)
+  assert_eq(qs[0].explanation, "第一版。第二版。")
 }

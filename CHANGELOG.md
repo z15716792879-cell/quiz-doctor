@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0 (2026-12-28)
+- 新增规则 conflicting-answer：同一题多个不同答案不再静默覆盖（共 12 条）；Question 新增 conflicting_answers 字段，questions_to_json 同步输出（破坏性变更，手工构造 Question 需补字段）
+- 解析增强：同行多选项/题干内嵌选项、Markdown 标记与表格题库、HTML 实体、全角空格、Q/【】/中文编号题号、【A】括号选项、空格分隔选项、故选/详解/Answer/Explanation 前缀、I-Z 选项（answer_counts 扩为 A-Z 26 格）
+- 判断/填空文本答案（对/错/√/北京/Beijing）不再误报缺答案与选项不足，能映射选项文本/判断同义组时计入答案分布；文本答案不在选项时报 answer-not-in-options
+- 文末答案汇总（参考答案：1.B 2.C、汇总段、压缩式 1-3：BAC）按题序填答案，冲突报 conflicting-answer；题干内嵌答案（（ B ）式）自动提取
+- 解析修正：解析中枚举选项行/编号行不误拆题、章节标题在无答案时不污染上一题、答案在选项前可解析、多段解析拼接保留、年份续行不拆题、C. 语言式题干续行不误判选项
+- 测试 40 -> 52
+
 ## 0.4.0 (2026-12-28)
 - 新增规则 duplicate-option-label：选项字母重复（如两个 A）不再静默覆盖（共 11 条）；Question 新增 duplicate_labels 字段，questions_to_json 同步输出
 - 解析修正：首题前标题/说明不生成幻影题；章节标题不污染上一题解析；小数续行（3.14）不误拆题

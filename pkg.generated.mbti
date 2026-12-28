@@ -1,4 +1,4 @@
-// Generated file, DON'T EDIT IT
+// Generated using `moon info`, DON'T EDIT IT
 package "z15716792879-cell/quiz-doctor"
 
 import {
@@ -49,6 +49,7 @@ pub(all) enum IssueKind {
   DuplicateAnswer
   EmptyQuizBank
   DuplicateOptionLabel
+  ConflictingAnswer
 }
 pub fn IssueKind::label(Self) -> String
 pub fn IssueKind::name(Self) -> String
@@ -69,6 +70,7 @@ pub(all) struct Question {
   answer : String
   explanation : String
   duplicate_labels : String
+  conflicting_answers : String
 }
 
 #derive(Eq, @debug.Debug)
