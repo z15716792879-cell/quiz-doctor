@@ -319,11 +319,24 @@ test "Report error/warning 计数与 has_errors" {
 
 ///|
 test "questions_to_json 控制字符转义为 unicode" {
-  let qs = @quiz-doctor.parse_quiz(
-    "1. 题干\u{0001}尾\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n答案：A\n解析：略\n",
-  )
+  // 解析时控制字符已被清理；手工构造的题目导出时仍须转义
+  let qs : Array[@quiz-doctor.Question] = [
+    {
+      index: 1,
+      stem: "题干\u{0001}尾",
+      options: ["甲"],
+      answer: "A",
+      explanation: "略",
+      duplicate_labels: "",
+      conflicting_answers: "",
+    },
+  ]
   let json = @quiz-doctor.questions_to_json(qs)
   assert_true(json.contains("\\u0001"))
+  let parsed = @quiz-doctor.parse_quiz(
+    "1. 题干\u{0001}尾\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n答案：A\n解析：略\n",
+  )
+  assert_eq(parsed[0].stem, "题干尾")
 }
 
 ///|
@@ -751,4 +764,184 @@ test "report_to_json 含 question_position" {
   let json = @quiz-doctor.report_to_json(report)
   assert_true(json.contains("\"question_position\":1"))
   assert_eq(report.issues[0].question_position, 1)
+}
+
+///|
+test "parse_quiz 汇总溢出与带符号题号不误填" {
+  let base = "1. 一？\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n解析：x\n"
+  assert_eq(
+    @quiz-doctor.parse_quiz(base + "参考答案：4294967297.B")[0].answer,
+    "",
+  )
+  assert_eq(@quiz-doctor.parse_quiz(base + "参考答案：-1.B")[0].answer, "")
+  assert_eq(@quiz-doctor.parse_quiz(base + "参考答案：+1.B")[0].answer, "")
+  assert_eq(@quiz-doctor.parse_quiz(base + "参考答案：0.B")[0].answer, "")
+}
+
+///|
+test "parse_quiz 畸形汇总不冒充文本答案" {
+  let base = "1. 一？\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n解析：x\n"
+  assert_eq(
+    @quiz-doctor.parse_quiz(base + "参考答案：1-999999999：AAAA")[0].answer,
+    "",
+  )
+  assert_eq(
+    @quiz-doctor.parse_quiz(base + "参考答案：3-1：ABC")[0].answer,
+    "",
+  )
+  // 正常单题参考答案仍可解析
+  assert_eq(@quiz-doctor.parse_quiz(base + "参考答案：B")[0].answer, "B")
+}
+
+///|
+test "parse_quiz 重复汇总冲突去重" {
+  let content = "1. 一？\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n答案：A\n解析：x\n参考答案：1.B\n参考答案：1.B 1.C 1.B"
+  let qs = @quiz-doctor.parse_quiz(content)
+  assert_eq(qs[0].conflicting_answers, "B,C")
+}
+
+///|
+test "parse_quiz 表格重复表头与多余单元格" {
+  let dup = "| 题干 | 答案 | 答案 | 甲 | 乙 | 丙 | 丁 | 解析 |\n|---|---|---|---|---|---|---|---|\n| 一？ | A | B | 甲 | 乙 | 丙 | 丁 | x |"
+  let qs = @quiz-doctor.parse_quiz(dup)
+  assert_eq(qs[0].answer, "A")
+  assert_eq(qs[0].options.length(), 4)
+  let pipe = "| 题干 | A | B | C | D | 答案 | 解析 |\n|---|---|---|---|---|---|---|\n| a|b 是什么？ | 甲 | 乙 | 丙 | 丁 | A | x |"
+  let qs2 = @quiz-doctor.parse_quiz(pipe)
+  assert_eq(qs2[0].stem, "a|b 是什么？")
+  assert_eq(qs2[0].answer, "A")
+  assert_eq(qs2[0].options.length(), 4)
+  assert_eq(qs2[0].explanation, "x")
+}
+
+///|
+test "parse_quiz 控制字符与终端转义被清理" {
+  let content = "1. 题\u{0}干\u{1B}[31m红\u{7F}？\nA. 甲\u{0}\nB. 乙\nC. 丙\nD. 丁\n答案：A\n解析：x\u{2}"
+  let qs = @quiz-doctor.parse_quiz(content)
+  assert_eq(qs[0].stem, "题干[31m红？")
+  assert_eq(qs[0].options[0], "甲")
+  assert_eq(qs[0].explanation, "x")
+}
+
+///|
+test "check 手工字段纯标点不误报" {
+  let qs : Array[@quiz-doctor.Question] = [
+    {
+      index: 1,
+      stem: "一？",
+      options: ["甲", "乙", "丙", "丁"],
+      answer: "A",
+      explanation: "x",
+      duplicate_labels: "!!!@@@",
+      conflicting_answers: ",,,",
+    },
+    {
+      index: 2,
+      stem: "二？",
+      options: ["甲", "乙", "丙", "丁"],
+      answer: "A",
+      explanation: "x",
+      duplicate_labels: "aA",
+      conflicting_answers: "A,A",
+    },
+  ]
+  let kinds = kinds_of(
+    @quiz-doctor.check_questions(qs, @quiz-doctor.default_options()),
+  )
+  // 第二题 aA 归一化为单个 A，只报一条；冲突项与答案相同不报
+  let mut dup_count = 0
+  for k in kinds {
+    if k == "duplicate-option-label" {
+      dup_count = dup_count + 1
+    }
+  }
+  assert_eq(dup_count, 1)
+  assert_true(!kinds.contains("conflicting-answer"))
+}
+
+///|
+test "json 孤立代理与统计钳制" {
+  let lone = (55296).unsafe_to_char().to_string()
+  let qs : Array[@quiz-doctor.Question] = [
+    {
+      index: 1,
+      stem: lone,
+      options: ["甲"],
+      answer: "A",
+      explanation: "x",
+      duplicate_labels: "",
+      conflicting_answers: "",
+    },
+  ]
+  assert_true(@quiz-doctor.questions_to_json(qs).contains("\\ud800"))
+  let bad : @quiz-doctor.Stats = {
+    question_count: -1,
+    single_choice: 0,
+    multiple_choice: 0,
+    missing_answer: 0,
+    with_explanation: 0,
+    answer_counts: [1, -2],
+    error_count: 0,
+    warning_count: 0,
+    clean_questions: 99,
+  }
+  let json = @quiz-doctor.stats_to_json(bad)
+  assert_true(json.contains("\"question_count\":0"))
+  assert_true(json.contains("\"answer_counts\":[1,0,0,0"))
+}
+
+///|
+test "markdown 转义反斜杠竖线与控制字符" {
+  let report : @quiz-doctor.Report = {
+    question_count: 1,
+    issues: [
+      {
+        question_index: 1,
+        question_position: 1,
+        kind: MissingAnswer,
+        message: "a\\|b\u{1B}[31m",
+      },
+    ],
+  }
+  let stats = @quiz-doctor.compute_stats([], report)
+  let md = @quiz-doctor.render_markdown(report, stats)
+  assert_true(md.contains("a\\\\\\|b[31m"))
+  assert_true(!md.contains("\u{1B}"))
+}
+
+///|
+test "parse_quiz 超长畸形行不平方级" {
+  let parts : Array[String] = []
+  for _ in 0..<20000 {
+    parts.push("[")
+  }
+  let brackets = parts.join("")
+  let qs = @quiz-doctor.parse_quiz(
+    "1. " +
+    brackets +
+    "题？\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n答案：A\n解析：x",
+  )
+  assert_eq(qs.length(), 1)
+  let parts2 : Array[String] = []
+  for _ in 0..<20000 {
+    parts2.push("> ")
+  }
+  let qs2 = @quiz-doctor.parse_quiz(
+    parts2.join("") +
+    "1. 题？\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n答案：A\n解析：x",
+  )
+  assert_eq(qs2[0].stem, "题？")
+  let parts3 : Array[String] = []
+  for _ in 0..<25000 {
+    parts3.push("AB")
+  }
+  let qs3 = @quiz-doctor.parse_quiz(
+    "1. 题？\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n答案：" +
+    parts3.join("") +
+    "\n解析：x",
+  )
+  let kinds = kinds_of(
+    @quiz-doctor.check_questions(qs3, @quiz-doctor.default_options()),
+  )
+  assert_true(kinds.contains("duplicate-answer"))
 }
