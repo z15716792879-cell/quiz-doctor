@@ -159,3 +159,80 @@ test "空输入零题零问题" {
   assert_eq(report.question_count, 0)
   assert_eq(report.issues.length(), 0)
 }
+
+///|
+test "check 空选项（编号跳号）被检出" {
+  let content = "1. 题干\nA. 甲\nC. 丙\nD. 丁\n答案：A\n解析：略\n"
+  let kinds = kinds_of(
+    @quiz-doctor.check_quiz(content, @quiz-doctor.default_options()),
+  )
+  assert_true(kinds.contains("empty-option"))
+}
+
+///|
+test "check 答案字母重复被检出" {
+  let content = "1. 题干\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n答案：AA\n解析：略\n"
+  let kinds = kinds_of(
+    @quiz-doctor.check_quiz(content, @quiz-doctor.default_options()),
+  )
+  assert_true(kinds.contains("duplicate-answer"))
+}
+
+///|
+test "severity 解析缺失为 warning 其余 error" {
+  assert_eq(@quiz-doctor.IssueKind::MissingExplanation.severity(), "warning")
+  assert_eq(@quiz-doctor.IssueKind::MissingAnswer.severity(), "error")
+}
+
+///|
+test "compute_stats 答案分布与通过数" {
+  let content = "1. 第一题\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n答案：A\n解析：略\n\n2. 第二题\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n答案：AB\n\n3. 第三题\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n解析：略\n"
+  let qs = @quiz-doctor.parse_quiz(content)
+  let report = @quiz-doctor.check_questions(qs, @quiz-doctor.default_options())
+  let stats = @quiz-doctor.compute_stats(qs, report)
+  assert_eq(stats.question_count, 3)
+  assert_eq(stats.single_choice, 1)
+  assert_eq(stats.multiple_choice, 1)
+  assert_eq(stats.missing_answer, 1)
+  assert_eq(stats.with_explanation, 2)
+  assert_eq(stats.answer_counts[0], 2)
+  assert_eq(stats.answer_counts[1], 1)
+  assert_eq(stats.clean_questions, 1)
+  assert_eq(stats.warning_count, 1)
+}
+
+///|
+test "report_to_json 结构与转义" {
+  let content = "1. 题干\"引号\"\nA. 甲\nB. 乙\n"
+  let json = @quiz-doctor.report_to_json(
+    @quiz-doctor.check_quiz(content, @quiz-doctor.default_options()),
+  )
+  assert_true(json.contains("\"question_count\":1"))
+  assert_true(json.contains("\"kind\":\"missing-answer\""))
+  assert_true(json.contains("\"severity\":\"error\""))
+}
+
+///|
+test "questions_to_json 含题干选项答案" {
+  let qs = @quiz-doctor.parse_quiz(
+    "1. 首都是？\nA. 上海\nB. 北京\nC. 广州\nD. 深圳\n答案：B\n解析：北京。\n",
+  )
+  let json = @quiz-doctor.questions_to_json(qs)
+  assert_true(json.contains("\"stem\":\"首都是？\""))
+  assert_true(json.contains("\"answer\":\"B\""))
+  assert_true(json.contains("\"北京\""))
+}
+
+///|
+test "stats_to_json 与 render_markdown" {
+  let content = "1. 题干\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n答案：A\n解析：略\n"
+  let qs = @quiz-doctor.parse_quiz(content)
+  let report = @quiz-doctor.check_questions(qs, @quiz-doctor.default_options())
+  let stats = @quiz-doctor.compute_stats(qs, report)
+  assert_true(
+    @quiz-doctor.stats_to_json(stats).contains("\"clean_questions\":1"),
+  )
+  let md = @quiz-doctor.render_markdown(report, stats)
+  assert_true(md.contains("# 题库质检报告"))
+  assert_true(md.contains("全部通过"))
+}

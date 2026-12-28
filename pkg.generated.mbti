@@ -1,4 +1,4 @@
-// Generated file, DON'T EDIT IT
+// Generated using `moon info`, DON'T EDIT IT
 package "z15716792879-cell/quiz-doctor"
 
 import {
@@ -10,11 +10,21 @@ pub fn check_questions(Array[Question], Options) -> Report
 
 pub fn check_quiz(String, Options) -> Report
 
+pub fn compute_stats(Array[Question], Report) -> Stats
+
 pub fn default_options() -> Options
 
 pub fn parse_quiz(String) -> Array[Question]
 
+pub fn questions_to_json(Array[Question]) -> String
+
+pub fn render_markdown(Report, Stats) -> String
+
 pub fn render_report(Report) -> String
+
+pub fn report_to_json(Report) -> String
+
+pub fn stats_to_json(Stats) -> String
 
 // Errors
 
@@ -35,9 +45,12 @@ pub(all) enum IssueKind {
   DuplicateQuestion
   DuplicateOption
   MissingExplanation
+  EmptyOption
+  DuplicateAnswer
 }
 pub fn IssueKind::label(Self) -> String
 pub fn IssueKind::name(Self) -> String
+pub fn IssueKind::severity(Self) -> String
 pub fn IssueKind::suggestion(Self) -> String
 
 #derive(Eq, @debug.Debug)
@@ -59,6 +72,19 @@ pub(all) struct Question {
 pub(all) struct Report {
   question_count : Int32
   issues : Array[Issue]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Stats {
+  question_count : Int32
+  single_choice : Int32
+  multiple_choice : Int32
+  missing_answer : Int32
+  with_explanation : Int32
+  answer_counts : Array[Int32]
+  error_count : Int32
+  warning_count : Int32
+  clean_questions : Int32
 }
 
 // Type aliases

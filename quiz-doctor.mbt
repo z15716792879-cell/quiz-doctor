@@ -29,6 +29,8 @@ pub(all) enum IssueKind {
   DuplicateQuestion
   DuplicateOption
   MissingExplanation
+  EmptyOption
+  DuplicateAnswer
 }
 
 ///|
@@ -42,6 +44,8 @@ pub fn IssueKind::name(self : IssueKind) -> String {
     DuplicateQuestion => "duplicate-question"
     DuplicateOption => "duplicate-option"
     MissingExplanation => "missing-explanation"
+    EmptyOption => "empty-option"
+    DuplicateAnswer => "duplicate-answer"
   }
 }
 
@@ -56,6 +60,8 @@ pub fn IssueKind::label(self : IssueKind) -> String {
     DuplicateQuestion => "重复题"
     DuplicateOption => "选项重复"
     MissingExplanation => "解析缺失"
+    EmptyOption => "选项为空"
+    DuplicateAnswer => "答案字母重复"
   }
 }
 
@@ -73,6 +79,9 @@ pub fn IssueKind::suggestion(self : IssueKind) -> String {
     DuplicateOption => "修改重复的选项文本，确保每个选项不同"
     MissingExplanation =>
       "补上「解析：…」，说明为什么选这个答案"
+    EmptyOption =>
+      "补全该选项文本，或删除多余的选项行并重新编号"
+    DuplicateAnswer => "答案中同一字母只保留一次，如 AA 改为 A"
   }
 }
 
@@ -375,6 +384,36 @@ pub fn check_questions(
         }
       }
     }
+    // 空选项（如跳过 B 直接写 C，B 为空）
+    let mut has_empty_option = false
+    for opt in q.options {
+      if opt.trim().is_empty() {
+        has_empty_option = true
+      }
+    }
+    if has_empty_option {
+      issues.push({
+        question_index: q.index,
+        kind: EmptyOption,
+        message: "第 \{q.index} 题存在空选项（可能漏写或编号跳号）",
+      })
+    }
+    // 答案字母重复（如 AA）
+    let mut dup_answer = false
+    for i in 0..<q.answer.length() {
+      for j in (i + 1)..<q.answer.length() {
+        if q.answer[i] == q.answer[j] {
+          dup_answer = true
+        }
+      }
+    }
+    if dup_answer {
+      issues.push({
+        question_index: q.index,
+        kind: DuplicateAnswer,
+        message: "第 \{q.index} 题答案 \{q.answer} 中有重复字母",
+      })
+    }
     if options.require_explanation && q.explanation.trim().is_empty() {
       issues.push({
         question_index: q.index,
@@ -413,6 +452,187 @@ pub fn render_report(report : Report) -> String {
   for issue in report.issues {
     out = out +
       "- [\{issue.kind.label()}] \{issue.message}；建议：\{issue.kind.suggestion()}\n"
+  }
+  out
+}
+
+///|
+/// 问题严重程度：error 必须修复，warning 建议修复。
+pub fn IssueKind::severity(self : IssueKind) -> String {
+  match self {
+    MissingExplanation => "warning"
+    _ => "error"
+  }
+}
+
+///|
+/// 题库统计：题量、单选/多选、答案分布、解析覆盖率与问题计数。
+/// answer_counts 下标 0..7 对应答案字母 A..H（多选每字母各计一次）。
+#derive(Debug, Eq)
+pub(all) struct Stats {
+  question_count : Int32
+  single_choice : Int32
+  multiple_choice : Int32
+  missing_answer : Int32
+  with_explanation : Int32
+  answer_counts : Array[Int32]
+  error_count : Int32
+  warning_count : Int32
+  clean_questions : Int32
+}
+
+///|
+/// 统计题目与报告。clean_questions 为零问题题目数，
+/// 可据此算通过率 clean_questions / question_count。
+pub fn compute_stats(questions : Array[Question], report : Report) -> Stats {
+  let mut single = 0
+  let mut multiple = 0
+  let mut missing = 0
+  let mut with_exp = 0
+  let counts : Array[Int32] = [0, 0, 0, 0, 0, 0, 0, 0]
+  for q in questions {
+    if q.answer.is_empty() {
+      missing = missing + 1
+    } else if q.answer.length() == 1 {
+      single = single + 1
+    } else {
+      multiple = multiple + 1
+    }
+    for c in q.answer {
+      let idx = c.to_int() - 'A'.to_int()
+      if idx >= 0 && idx < 8 {
+        counts[idx] = counts[idx] + 1
+      }
+    }
+    if !q.explanation.trim().is_empty() {
+      with_exp = with_exp + 1
+    }
+  }
+  let mut errors = 0
+  let mut warnings = 0
+  let dirty : Array[Int32] = []
+  for issue in report.issues {
+    if issue.kind.severity() == "warning" {
+      warnings = warnings + 1
+    } else {
+      errors = errors + 1
+    }
+    if !dirty.contains(issue.question_index) {
+      dirty.push(issue.question_index)
+    }
+  }
+  {
+    question_count: questions.length(),
+    single_choice: single,
+    multiple_choice: multiple,
+    missing_answer: missing,
+    with_explanation: with_exp,
+    answer_counts: counts,
+    error_count: errors,
+    warning_count: warnings,
+    clean_questions: questions.length() - dirty.length(),
+  }
+}
+
+///|
+/// JSON 字符串转义（引号、反斜杠与控制字符）。
+fn json_escape(s : String) -> String {
+  let mut out = ""
+  for c in s {
+    if c == '"' {
+      out = out + "\\\""
+    } else if c == '\\' {
+      out = out + "\\\\"
+    } else if c == '\n' {
+      out = out + "\\n"
+    } else if c == '\r' {
+      out = out + "\\r"
+    } else if c == '\t' {
+      out = out + "\\t"
+    } else if c.to_int() < 32 {
+      out = out + " "
+    } else {
+      out = out + c.to_string()
+    }
+  }
+  out
+}
+
+///|
+/// 把质检报告导出为 JSON，方便 CI / 脚本消费：
+/// {"question_count":N,"issue_count":M,"issues":[{...}]}
+pub fn report_to_json(report : Report) -> String {
+  let mut out = "{\"question_count\":\{report.question_count},\"issue_count\":\{report.issues.length()},\"issues\":["
+  let mut first = true
+  for issue in report.issues {
+    if !first {
+      out = out + ","
+    }
+    first = false
+    out = out +
+      "{\"question_index\":\{issue.question_index},\"kind\":\"\{issue.kind.name()}\",\"label\":\"\{json_escape(issue.kind.label())}\",\"severity\":\"\{issue.kind.severity()}\",\"message\":\"\{json_escape(issue.message)}\",\"suggestion\":\"\{json_escape(issue.kind.suggestion())}\"}"
+  }
+  out + "]}"
+}
+
+///|
+/// 把解析后的题目导出为 JSON 数组，方便导入其他题库系统。
+pub fn questions_to_json(questions : Array[Question]) -> String {
+  let mut out = "["
+  let mut first_q = true
+  for q in questions {
+    if !first_q {
+      out = out + ","
+    }
+    first_q = false
+    out = out +
+      "{\"index\":\{q.index},\"stem\":\"\{json_escape(q.stem)}\",\"options\":["
+    let mut first_o = true
+    for opt in q.options {
+      if !first_o {
+        out = out + ","
+      }
+      first_o = false
+      out = out + "\"\{json_escape(opt)}\""
+    }
+    out = out +
+      "],\"answer\":\"\{json_escape(q.answer)}\",\"explanation\":\"\{json_escape(q.explanation)}\"}"
+  }
+  out + "]"
+}
+
+///|
+/// 把统计导出为 JSON。
+pub fn stats_to_json(stats : Stats) -> String {
+  let mut counts = ""
+  let mut first = true
+  for n in stats.answer_counts {
+    if !first {
+      counts = counts + ","
+    }
+    first = false
+    counts = counts + "\{n}"
+  }
+  "{\"question_count\":\{stats.question_count},\"single_choice\":\{stats.single_choice},\"multiple_choice\":\{stats.multiple_choice},\"missing_answer\":\{stats.missing_answer},\"with_explanation\":\{stats.with_explanation},\"answer_counts\":[\{counts}],\"error_count\":\{stats.error_count},\"warning_count\":\{stats.warning_count},\"clean_questions\":\{stats.clean_questions}}"
+}
+
+///|
+/// 把报告渲染为 Markdown 表格，适合贴进 PR / Issue / 验收文档。
+pub fn render_markdown(report : Report, stats : Stats) -> String {
+  let mut out = "# 题库质检报告\n\n"
+  out = out +
+    "- 题目总数：\{stats.question_count}（单选 \{stats.single_choice}，多选 \{stats.multiple_choice}，缺答案 \{stats.missing_answer}）\n"
+  out = out +
+    "- 零问题题目：\{stats.clean_questions}，错误 \{stats.error_count} 条，警告 \{stats.warning_count} 条\n"
+  out = out + "- 有解析题目：\{stats.with_explanation}\n\n"
+  if report.issues.is_empty() {
+    return out + "全部通过，没有发现问题。\n"
+  }
+  out = out +
+    "| 题号 | 类型 | 严重程度 | 问题 | 修复建议 |\n|---|---|---|---|---|\n"
+  for issue in report.issues {
+    out = out +
+      "| \{issue.question_index} | \{issue.kind.label()} | \{issue.kind.severity()} | \{issue.message} | \{issue.kind.suggestion()} |\n"
   }
   out
 }
