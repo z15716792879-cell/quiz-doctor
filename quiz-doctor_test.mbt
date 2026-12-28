@@ -1027,3 +1027,101 @@ test "parse_quiz 空格分隔多选不误拆文本答案" {
   assert_eq(qs[0].answer, "ACD")
   assert_eq(qs[1].answer, "Beijing City")
 }
+
+///|
+test "parse_quiz 英文答案前缀与多选分隔" {
+  let qs = @quiz-doctor.parse_quiz(
+    "Question 1: What is 2+2?\nA. 3\nB. 4\nC. 5\nD. 6\nCorrect answer: B\nRationale: Addition.\n\nQuestion 2. Select primes.\nA. 2\nB. 3\nC. 4\nD. 9\nAnswers: A and B\nExplanation: primes\n\n3. Fruits?\nA. Apple\nB. Car\nC. Banana\nD. Bus\nAnswer: A, C\nExplanation: fruit\n\n4. Capital?\nA. London\nB. Paris\nC. Berlin\nD. Madrid\nThe answer is Option B\nExplanation: geo\n",
+  )
+  assert_eq(qs.length(), 4)
+  assert_eq(qs[0].answer, "B")
+  assert_eq(qs[0].explanation, "Addition.")
+  assert_eq(qs[1].answer, "AB")
+  assert_eq(qs[2].answer, "AC")
+  assert_eq(qs[3].answer, "B")
+}
+
+///|
+test "parse_quiz 英文汇总与章节标题" {
+  let qs = @quiz-doctor.parse_quiz(
+    "Part I: Multiple Choice\n1. Capital of France?\nA. London\nB. Paris\nC. Berlin\nD. Madrid\nExplanation: geo\n\nSection B\n2. Capital of Spain?\nA. London\nB. Paris\nC. Berlin\nD. Madrid\nExplanation: geo\n\nAnswer Key: 1.B 2-D\n",
+  )
+  assert_eq(qs.length(), 2)
+  assert_eq(qs[0].answer, "B")
+  assert_eq(qs[1].answer, "D")
+  assert_eq(qs[0].explanation, "geo")
+  let qs2 = @quiz-doctor.parse_quiz(
+    "1. Capital?\nA. London B. Paris C. Berlin D. Madrid\n\n2. Sum?\nA. 3 B. 4 C. 5 D. 6\n\nAnswers:\n1. B\n2. B\n",
+  )
+  assert_eq(qs2.length(), 2)
+  assert_eq(qs2[1].answer, "B")
+}
+
+///|
+test "check 英文判断 YesNo 与 TF 不误报" {
+  let report = @quiz-doctor.check_quiz(
+    "1. Is the sky blue?\nA. Yes\nB. No\nAnswer: Yes\nExplanation: Rayleigh.\n\n2. Water is wet.\nAnswer: T\nExplanation: Yes.\n\n3. Fire is cold.\nAnswer: F\nExplanation: No.\n",
+    @quiz-doctor.default_options(),
+  )
+  assert_eq(report.issues.length(), 0)
+}
+
+///|
+test "parse_quiz 代码围栏与编号代码行" {
+  let qs = @quiz-doctor.parse_quiz(
+    "1. Output?\n```python\n1. x = 1\n2. print(x)\n```\nA. 1\nB. 2\nC. error\nD. none\nAnswer: A\nExplanation: x\n\n2. Consider:\n1. int a = 1;\n2. print(a);\nWhat prints?\nA. 1\nB. 2\nC. error\nD. none\nAnswer: A\nExplanation: a\n",
+  )
+  assert_eq(qs.length(), 2)
+  assert_true(qs[0].stem.contains("print(x)"))
+  assert_eq(qs[0].answer, "A")
+  assert_true(qs[1].stem.contains("int a = 1;"))
+  assert_eq(qs[1].options.length(), 4)
+}
+
+///|
+test "parse_quiz Aiken 与 GIFT 格式" {
+  let qs = @quiz-doctor.parse_quiz(
+    "What is the capital of France?\nA. London\nB. Paris\nC. Berlin\nD. Madrid\nANSWER: B\n\nWhat is 2+2?\nA. 3\nB. 4\nC. 5\nD. 6\nANSWER: B\n",
+  )
+  assert_eq(qs.length(), 2)
+  assert_eq(qs[1].stem, "What is 2+2?")
+  let qs2 = @quiz-doctor.parse_quiz(
+    "::Capital:: What is the capital of France? {~London =Paris ~Berlin ~Madrid}\n\nEarth is round. {TRUE}\n",
+  )
+  assert_eq(qs2.length(), 2)
+  assert_eq(qs2[0].answer, "B")
+  assert_eq(qs2[0].options[1], "Paris")
+  assert_eq(qs2[1].answer, "A")
+}
+
+///|
+test "parse_quiz 英文表格与标记正确答案" {
+  let qs = @quiz-doctor.parse_quiz(
+    "| Question | A | B | C | D | Answer | Explanation |\n|---|---|---|---|---|---|---|\n| Capital of France? | London | Paris | Berlin | Madrid | B | geography |\n",
+  )
+  assert_eq(qs.length(), 1)
+  assert_eq(qs[0].options.length(), 4)
+  assert_eq(qs[0].answer, "B")
+  let qs2 = @quiz-doctor.parse_quiz(
+    "| Stem | Options | Answer |\n|---|---|---|\n| Capital? | London; Paris; Berlin; Madrid | B |\n",
+  )
+  assert_eq(qs2[0].options.length(), 4)
+  let qs3 = @quiz-doctor.parse_quiz(
+    "1. What is 2+2?\nA. 3\n✓ B. 4\nC. 5\nD. 6\nExplanation: math\n\n2. Sum?\nA. 3\nB. 4 *\nC. 5\nD. 6\nExplanation: math\n",
+  )
+  assert_eq(qs3[0].answer, "B")
+  assert_eq(qs3[0].options[1], "4")
+  assert_eq(qs3[1].answer, "B")
+  assert_eq(qs3[1].options[1], "4")
+}
+
+///|
+test "parse_quiz 双语 Passage 与双语答案行" {
+  let qs = @quiz-doctor.parse_quiz(
+    "Passage: Tom has a cat. The cat is black.\n1. What color is the cat?\nA. white\nB. black\nC. red\nD. blue\n答案 Answer: B\n解析 Explanation: passage\n",
+  )
+  assert_eq(qs.length(), 1)
+  assert_true(qs[0].stem.contains("Passage: Tom has a cat."))
+  assert_eq(qs[0].answer, "B")
+  assert_eq(qs[0].explanation, "passage")
+}

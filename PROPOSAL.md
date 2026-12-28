@@ -41,8 +41,8 @@ MoonBit 生态中题库/教育类工具为空白。本项目不复用、不移�
 
 ## 进度与验收
 
-- 核心库 + CLI 示例 + 示例题库已完成，77 个测试全过，三系统 CI 全绿。
-- 已发布 mooncakes.io：z15716792879-cell/quiz-doctor（最新 v0.8.0）。
+- 核心库 + CLI 示例 + 示例题库已完成，84 个测试全过，三系统 CI 全绿。
+- 已发布 mooncakes.io：z15716792879-cell/quiz-doctor（最新 v0.9.0）。
 - 报名初审已通过（2026-12-28），持续提交完善中。
 - 验收命令：`moon check`、`moon test`、`moon run cmd/main`。
 - 后续：导出修复后题库、更多题库导出格式（JSON 题库导入）。
