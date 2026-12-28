@@ -325,3 +325,113 @@ test "questions_to_json 控制字符转义为 unicode" {
   let json = @quiz-doctor.questions_to_json(qs)
   assert_true(json.contains("\\u0001"))
 }
+
+///|
+test "parse_quiz 前言标题不生成幻影题" {
+  let content = "期末复习题库\n共 100 题\n1. 首都是？\nA. 上海\nB. 北京\nC. 广州\nD. 深圳\n答案：B\n解析：略\n"
+  let qs = @quiz-doctor.parse_quiz(content)
+  assert_eq(qs.length(), 1)
+  assert_eq(qs[0].stem, "首都是？")
+  let report = @quiz-doctor.check_quiz(content, @quiz-doctor.default_options())
+  assert_eq(report.issues.length(), 0)
+}
+
+///|
+test "parse_quiz 正确答案与答案解析前缀" {
+  let content = "1. 首都是？\nA. 上海\nB. 北京\nC. 广州\nD. 深圳\n正确答案：B\n答案解析：北京是首都。\n"
+  let qs = @quiz-doctor.parse_quiz(content)
+  assert_eq(qs[0].answer, "B")
+  assert_eq(qs[0].explanation, "北京是首都。")
+  assert_eq(qs[0].options[3], "深圳")
+}
+
+///|
+test "parse_quiz 小数续行不拆题" {
+  let content = "1. 计算下面式子\n3.14 乘以 2 等于？\nA. 6.28\nB. 3.14\nC. 1\nD. 2\n答案：A\n解析：略\n"
+  let qs = @quiz-doctor.parse_quiz(content)
+  assert_eq(qs.length(), 1)
+  assert_true(qs[0].stem.contains("3.14"))
+}
+
+///|
+test "check 选项字母重复被检出且不覆盖" {
+  let content = "1. 题干\nA. 甲\nA. 乙\nB. 丙\nC. 丁\nD. 戊\n答案：A\n解析：略\n"
+  let qs = @quiz-doctor.parse_quiz(content)
+  assert_eq(qs[0].options[0], "甲")
+  assert_eq(qs[0].duplicate_labels, "A")
+  let kinds = kinds_of(
+    @quiz-doctor.check_quiz(content, @quiz-doctor.default_options()),
+  )
+  assert_true(kinds.contains("duplicate-option-label"))
+}
+
+///|
+test "parse_quiz 中文题号与括号选项" {
+  let content = "第一题 首都是？\n(A) 上海\n(B) 北京\n(C) 广州\n(D) 深圳\n答案：B\n解析：略\n\n第二题 1+1 等于？\nA. 1\nB. 2\nC. 3\nD. 4\n答案：B\n解析：略\n"
+  let qs = @quiz-doctor.parse_quiz(content)
+  assert_eq(qs.length(), 2)
+  assert_eq(qs[0].options[1], "北京")
+  assert_eq(qs[1].answer, "B")
+}
+
+///|
+test "parse_quiz 章节标题不污染解析" {
+  let content = "1. 第一题\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n答案：A\n解析：因为甲。\n\n二、多选题\n每题至少两个答案\n2. 第二题\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n答案：AB\n解析：略\n"
+  let qs = @quiz-doctor.parse_quiz(content)
+  assert_eq(qs.length(), 2)
+  assert_eq(qs[0].explanation, "因为甲。")
+}
+
+///|
+test "check 手工构造小写答案归一化" {
+  let q : @quiz-doctor.Question = {
+    index: 1,
+    stem: "题干",
+    options: ["甲", "乙", "丙", "丁"],
+    answer: "a b",
+    explanation: "略",
+    duplicate_labels: "",
+  }
+  let report = @quiz-doctor.check_questions([q], @quiz-doctor.default_options())
+  assert_eq(report.issues.length(), 0)
+  let stats = @quiz-doctor.compute_stats([q], report)
+  assert_eq(stats.multiple_choice, 1)
+  assert_eq(stats.answer_counts[0], 1)
+}
+
+///|
+test "compute_stats index 重复时 clean 不高估" {
+  let mk = fn(stem : String) -> @quiz-doctor.Question {
+    {
+      index: 1,
+      stem,
+      options: ["甲", "乙", "丙", "丁"],
+      answer: "A",
+      explanation: "略",
+      duplicate_labels: "",
+    }
+  }
+  let qs = [mk("第一题"), mk("第二题")]
+  let report : @quiz-doctor.Report = {
+    question_count: 2,
+    issues: [
+      {
+        question_index: 1,
+        kind: @quiz-doctor.IssueKind::MissingAnswer,
+        message: "x",
+      },
+    ],
+  }
+  let stats = @quiz-doctor.compute_stats(qs, report)
+  assert_eq(stats.clean_questions, 0)
+}
+
+///|
+test "check min_options 钳制到 0..8" {
+  let content = "1. 题干\nA. 甲\nB. 乙\nC. 丙\nD. 丁\nE. 戊\nF. 己\nG. 庚\nH. 辛\n答案：A\n解析：略\n"
+  let report = @quiz-doctor.check_quiz(content, {
+    min_options: 99,
+    require_explanation: true,
+  })
+  assert_eq(report.issues.length(), 0)
+}

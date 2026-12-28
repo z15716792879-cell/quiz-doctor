@@ -3,8 +3,8 @@
 [![check](https://github.com/z15716792879-cell/quiz-doctor/actions/workflows/stable_check.yml/badge.svg)](https://github.com/z15716792879-cell/quiz-doctor/actions/workflows/stable_check.yml)
 
 解析纯文本题库，自动检出空题库、缺答案、选项不足、重复题、
-答案不在选项、空题干、解析缺失、选项重复、空选项、答案字母重复
-等问题，输出中文报告与逐条修复建议，并提供统计、JSON 与
+答案不在选项、空题干、解析缺失、选项重复、空选项、答案字母重复、
+选项字母重复等问题，输出中文报告与逐条修复建议，并提供统计、JSON 与
 Markdown 导出。纯函数、零第三方依赖，可嵌入 CLI、Web（Wasm）与 CI。
 
 > A dependency-free MoonBit library that lints plain-text quiz /
@@ -13,8 +13,8 @@ Markdown 导出。纯函数、零第三方依赖，可嵌入 CLI、Web（Wasm）
 
 ## 为什么做这个 / 与现有库的区别
 
-在 mooncakes.io 搜索 `quiz`、`question bank`、`flashcard` 均无相关模块，
-MoonBit 生态里题库/教育类工具是空白领域。本项目为原创实现，不复用、
+立项时（2026-12-24）在 mooncakes.io 搜索 `quiz`、`question bank`、
+`flashcard` 均无相关模块，MoonBit 生态里题库/教育类工具是空白领域。本项目为原创实现，不复用、
 不移植任何现有字幕、文本处理库；解析器与质检规则均为从零设计，
 面向教师、教资/公务员备考资料整理者、在线教育题库运营的真实痛点：
 题库导入系统前先自查，避免缺答案、重复题流入学员端。
@@ -39,14 +39,19 @@ D. 深圳
 
 容错处理：
 
-- BOM、CRLF；题号 `1.` `1、` `1)` `第1题：`
-- 选项分隔符 `.` `、` `:` `：` `)`，选项字母大小写与全角（`a.` `Ｂ.`）
-- 多选答案 `答案：AB`，以及 `答案是B`、`【答案】B`、`【解析】…`
-- 题干、选项、解析均可多行续写；选项乱序到达时按字母归位
+- BOM、CRLF；题号 `1.` `1、` `1)` `(1)` `第1题：` `第一题`
+- 选项分隔符 `.` `、` `:` `：` `)` 与括号式 `(A)`，字母大小写与全角（`a.` `Ｂ.`）
+- 多选答案 `答案：AB`，以及 `答案是B`、`【答案】B`、`正确答案：B`、
+  `参考答案：B`、`【解析】…`、`答案解析：…`
+- 题干、选项、解析均可多行续写（小数续行 `3.14 …` 不误拆题）；
+  选项乱序到达时按字母归位，同一字母重复出现会报
+  `duplicate-option-label` 且不覆盖先到的一行
+- 首道题号前的标题/说明不生成幻影题；章节标题（如 `二、多选题`）
+  及其后说明在上一题收尾后跳过
 
 完整示例题库见 [`examples/sample.txt`](examples/sample.txt)。
 
-## 质检规则（10 条）
+## 质检规则（11 条）
 
 | 规则 | 说明 | 严重程度 |
 |---|---|---|
@@ -60,12 +65,13 @@ D. 深圳
 | `missing-explanation` | 没有解析（可关闭） | warning |
 | `empty-option` | 选项为空/编号跳号（如漏写 B） | error |
 | `duplicate-answer` | 答案字母重复（如 AA） | error |
+| `duplicate-option-label` | 选项字母重复（如两个 A） | error |
 
 ## 使用
 
 ```bash
 moon run cmd/main   # 内嵌示例：质检并输出中文报告 + Markdown + JSON
-moon test           # 运行全部测试（31 个）
+moon test           # 运行全部测试（40 个）
 ```
 
 示例输出（节选）：
@@ -95,14 +101,22 @@ moon test           # 运行全部测试（31 个）
 | `Report::has_errors()` / `error_count()` / `warning_count()` | CI 拦截判断与计数 |
 | `IssueKind::name()` / `label()` / `severity()` / `suggestion()` | 规则英文标识、中文名、严重程度、修复建议 |
 
+在你的包的 `moon.pkg` 中导入（别名即 `@quiz-doctor`）：
+
+```text
+import {
+  "z15716792879-cell/quiz-doctor",
+}
+```
+
 ```moonbit nocheck
-let questions = @quiz_doctor.parse_quiz(content)
-let report = @quiz_doctor.check_questions(questions, @quiz_doctor.default_options())
+let questions = @quiz-doctor.parse_quiz(content)
+let report = @quiz-doctor.check_questions(questions, @quiz-doctor.default_options())
 if report.has_errors() {
   // CI 中拦截导入，并把 Markdown 报告贴到 PR
-  println(@quiz_doctor.render_markdown(report, @quiz_doctor.compute_stats(questions, report)))
+  println(@quiz-doctor.render_markdown(report, @quiz-doctor.compute_stats(questions, report)))
 }
-println(@quiz_doctor.report_to_json(report))
+println(@quiz-doctor.report_to_json(report))
 ```
 
 宿主程序读入文件文本后调用同一组 API 即可处理真实题库；

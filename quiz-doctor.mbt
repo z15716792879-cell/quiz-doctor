@@ -3,13 +3,15 @@
 ///
 /// 解析常见纯文本题库格式（题干 / A-H 选项 / 答案 / 解析），
 /// 检测空题库、缺答案、选项不足、重复题、答案不在选项、空题干、
-/// 解析缺失、选项重复、空选项、答案字母重复等问题，
+/// 解析缺失、选项重复、空选项、答案字母重复、选项字母重复等问题，
 /// 输出中文报告、统计、JSON 与 Markdown 导出。
 /// 全部逻辑为纯函数、零第三方依赖，方便在 CLI、Web 与测试中复用。
 
 ///|
 /// 一道题。options 为选项文本数组（下标 0 对应 A），
 /// answer 为答案字母串（如 "A" 或多选 "AB"），空串表示缺答案。
+/// duplicate_labels 记录解析时重复出现的选项字母（如两个 A 记为 "A"），
+/// 重复行不覆盖先到的选项，质检时会报 duplicate-option-label。
 #derive(Debug, Eq)
 pub(all) struct Question {
   index : Int32
@@ -17,6 +19,7 @@ pub(all) struct Question {
   options : Array[String]
   answer : String
   explanation : String
+  duplicate_labels : String
 }
 
 ///|
@@ -33,6 +36,7 @@ pub(all) enum IssueKind {
   EmptyOption
   DuplicateAnswer
   EmptyQuizBank
+  DuplicateOptionLabel
 }
 
 ///|
@@ -49,6 +53,7 @@ pub fn IssueKind::name(self : IssueKind) -> String {
     EmptyOption => "empty-option"
     DuplicateAnswer => "duplicate-answer"
     EmptyQuizBank => "empty-quiz-bank"
+    DuplicateOptionLabel => "duplicate-option-label"
   }
 }
 
@@ -66,6 +71,7 @@ pub fn IssueKind::label(self : IssueKind) -> String {
     EmptyOption => "选项为空"
     DuplicateAnswer => "答案字母重复"
     EmptyQuizBank => "空题库"
+    DuplicateOptionLabel => "选项字母重复"
   }
 }
 
@@ -88,6 +94,8 @@ pub fn IssueKind::suggestion(self : IssueKind) -> String {
     DuplicateAnswer => "答案中同一字母只保留一次，如 AA 改为 A"
     EmptyQuizBank =>
       "确认题库文件不为空，且题干以题号开头（如「1.」或「第1题」）"
+    DuplicateOptionLabel =>
+      "同一字母的选项只保留一行，其余改字母或删除"
   }
 }
 
@@ -138,15 +146,34 @@ fn split_lines(content : String) -> Array[String] {
 }
 
 ///|
-/// 判断一行是否为题号行，如 "1. 题干"、"2、题干"、"3) 题干"。
+/// 中文数字字符（第X题 / 章节标题用）。
+fn is_chinese_numeral(c : Char) -> Bool {
+  c == '零' ||
+  c == '一' ||
+  c == '二' ||
+  c == '三' ||
+  c == '四' ||
+  c == '五' ||
+  c == '六' ||
+  c == '七' ||
+  c == '八' ||
+  c == '九' ||
+  c == '十' ||
+  c == '百'
+}
+
+///|
+/// 判断一行是否为题号行，如 "1. 题干"、"2、题干"、"3) 题干"、
+/// "(4) 题干"、"第5题：题干"、"第六题 题干"。
 /// 是则返回题干部分（可能为空串），否则返回 None。
+/// 小数续行（如 "3.14 乘以 2"）不是题号：点号后紧跟数字时不匹配。
 fn question_stem(line : String) -> String? {
   let s = line.trim().to_owned()
   if s.has_prefix("第") {
     let rest = s[1:].to_owned()
     let mut j = 0
     for c in rest {
-      if c.is_ascii_digit() {
+      if c.is_ascii_digit() || is_chinese_numeral(c) {
         j = j + 1
       } else {
         break
@@ -164,6 +191,15 @@ fn question_stem(line : String) -> String? {
     }
     return None
   }
+  if s.length() >= 3 && (s[0] == '(' || s[0] == '（') {
+    let mut j = 1
+    while j < s.length() && s[j] >= '0' && s[j] <= '9' {
+      j = j + 1
+    }
+    if j > 1 && j < s.length() && (s[j] == ')' || s[j] == '）') {
+      return Some(s[j + 1:].trim().to_owned())
+    }
+  }
   let mut i = 0
   for c in s {
     if c.is_ascii_digit() {
@@ -176,31 +212,87 @@ fn question_stem(line : String) -> String? {
     return None
   }
   let sep = s[i]
-  if sep != '.' && sep != '、' && sep != ')' && sep != '）' {
+  if sep != '.' && sep != '．' && sep != '、' && sep != ')' && sep != '）' {
+    return None
+  }
+  if (sep == '.' || sep == '．') &&
+    i + 1 < s.length() &&
+    s[i + 1] >= '0' &&
+    s[i + 1] <= '9' {
     return None
   }
   Some(s[i + 1:].trim().to_owned())
 }
 
 ///|
-/// 判断一行是否为选项行，如 "A. 文本"、"B、文本"、"C: 文本"。
+/// 章节标题行，如 "一、单项选择题"、"第二部分 多选题"。
+/// 只在上一题已收尾时由 parse_quiz 跳过，避免污染解析。
+fn is_section_heading(line : String) -> Bool {
+  let s = line.trim().to_owned()
+  if s.length() == 0 || s.length() > 30 {
+    return false
+  }
+  if is_chinese_numeral(s[0].to_int().unsafe_to_char()) {
+    let mut j = 0
+    while j < s.length() && is_chinese_numeral(s[j].to_int().unsafe_to_char()) {
+      j = j + 1
+    }
+    return j < s.length() && s[j] == '、'
+  }
+  if s.has_prefix("第") {
+    let rest = s[1:].to_owned()
+    let mut j = 0
+    for c in rest {
+      if c.is_ascii_digit() || is_chinese_numeral(c) {
+        j = j + 1
+      } else {
+        break
+      }
+    }
+    if j > 0 && j < rest.length() {
+      let tail = rest[j:].to_owned()
+      return tail.has_prefix("部分") ||
+        tail.has_prefix("章") ||
+        tail.has_prefix("节") ||
+        tail.has_prefix("类")
+    }
+  }
+  false
+}
+
+///|
+/// 选项/答案字母转下标：A-H、a-h、全角字母均可，其余返回 -1。
+fn letter_index(c : Char) -> Int32 {
+  if c >= 'A' && c <= 'H' {
+    c.to_int() - 'A'.to_int()
+  } else if c >= 'a' && c <= 'h' {
+    c.to_int() - 'a'.to_int()
+  } else if c >= 'Ａ' && c <= 'Ｈ' {
+    c.to_int() - 'Ａ'.to_int()
+  } else if c >= 'ａ' && c <= 'ｈ' {
+    c.to_int() - 'ａ'.to_int()
+  } else {
+    -1
+  }
+}
+
+///|
+/// 判断一行是否为选项行，如 "A. 文本"、"B、文本"、"C: 文本"、"(D) 文本"。
 /// 是则返回 (字母下标, 选项文本)，否则返回 None。
 fn option_line(line : String) -> (Int32, String)? {
   let s = line.trim().to_owned()
   if s.length() < 2 {
     return None
   }
-  let raw = s[0]
-  let letter = if raw >= 'a' && raw <= 'h' {
-    (raw.to_int() - 32).unsafe_to_char()
-  } else if raw >= 'Ａ' && raw <= 'Ｈ' {
-    (raw.to_int() - 'Ａ'.to_int() + 'A'.to_int()).unsafe_to_char()
-  } else if raw >= 'ａ' && raw <= 'ｈ' {
-    (raw.to_int() - 'ａ'.to_int() + 'A'.to_int()).unsafe_to_char()
-  } else {
-    raw.to_int().unsafe_to_char()
+  if s.length() >= 3 && (s[0] == '(' || s[0] == '（') {
+    let idx = letter_index(s[1].to_int().unsafe_to_char())
+    if idx >= 0 && (s[2] == ')' || s[2] == '）') {
+      return Some((idx, s[3:].trim().to_owned()))
+    }
+    return None
   }
-  if letter < 'A' || letter > 'H' {
+  let idx = letter_index(s[0].to_int().unsafe_to_char())
+  if idx < 0 {
     return None
   }
   let sep = s[1]
@@ -213,16 +305,25 @@ fn option_line(line : String) -> (Int32, String)? {
     sep != '．' {
     return None
   }
-  Some((letter.to_int() - 'A'.to_int(), s[2:].trim().to_owned()))
+  Some((idx, s[2:].trim().to_owned()))
 }
 
 ///|
-/// 判断一行是否为答案行，如 "答案：A"、"答案: AB"、"【答案】C"。
+/// 判断一行是否为答案行，如 "答案：A"、"答案: AB"、"【答案】C"、
+/// "正确答案：B"、"参考答案：B"。
 /// 是则返回答案字母串（大写、去空格），否则返回 None。
 fn answer_line(line : String) -> String? {
   let s = line.trim().to_owned()
   let mut rest = ""
-  if s.has_prefix("答案：") ||
+  if s.has_prefix("正确答案：") ||
+    s.has_prefix("正确答案:") ||
+    s.has_prefix("参考答案：") ||
+    s.has_prefix("参考答案:") {
+    rest = s[5:].to_owned()
+  } else if s.has_prefix("【正确答案】") ||
+    s.has_prefix("【参考答案】") {
+    rest = s[6:].to_owned()
+  } else if s.has_prefix("答案：") ||
     s.has_prefix("答案:") ||
     s.has_prefix("答案是") ||
     s.has_prefix("答案 ") {
@@ -232,32 +333,34 @@ fn answer_line(line : String) -> String? {
   } else {
     return None
   }
-  let mut letters = ""
-  for c in rest {
-    if c >= 'A' && c <= 'H' {
-      letters = letters + c.to_string()
-    } else if c >= 'a' && c <= 'h' {
-      letters = letters + (c.to_int() - 32).unsafe_to_char().to_string()
-    } else if c >= 'Ａ' && c <= 'Ｈ' {
-      letters = letters +
-        (c.to_int() - 'Ａ'.to_int() + 'A'.to_int())
-        .unsafe_to_char()
-        .to_string()
-    } else if c >= 'ａ' && c <= 'ｈ' {
-      letters = letters +
-        (c.to_int() - 'ａ'.to_int() + 'A'.to_int())
-        .unsafe_to_char()
-        .to_string()
-    }
-  }
-  Some(letters)
+  Some(normalize_answer(rest))
 }
 
 ///|
-/// 判断一行是否为解析行，如 "解析：…"、"【解析】…"。
+/// 归一化答案串：只保留 A-H 字母并转大写（小写/全角/空格/标点均容错）。
+/// 手工构造 Question 时 answer 写 "a" 或 "A B" 也能正确质检与统计。
+fn normalize_answer(answer : String) -> String {
+  let mut letters = ""
+  for c in answer {
+    let idx = letter_index(c)
+    if idx >= 0 {
+      letters = letters + ('A'.to_int() + idx).unsafe_to_char().to_string()
+    }
+  }
+  letters
+}
+
+///|
+/// 判断一行是否为解析行，如 "解析：…"、"【解析】…"、"答案解析：…"。
 /// 是则返回解析文本，否则返回 None。
 fn explanation_line(line : String) -> String? {
   let s = line.trim().to_owned()
+  if s.has_prefix("答案解析：") || s.has_prefix("答案解析:") {
+    return Some(s[5:].trim().to_owned())
+  }
+  if s.has_prefix("【答案解析】") {
+    return Some(s[6:].trim().to_owned())
+  }
   if s.has_prefix("解析：") || s.has_prefix("解析:") {
     return Some(s[3:].trim().to_owned())
   }
@@ -270,20 +373,29 @@ fn explanation_line(line : String) -> String? {
 ///|
 /// 解析题库文本为题目数组。容错处理：BOM、CRLF、题干多行续写、
 /// 选项乱序到达时按字母归位、无法识别的行并入当前题干。
+/// 首道题号前的标题/说明（前言）不生成幻影题；章节标题行
+/// （如「二、多选题」）及其后说明在上一题收尾后跳过。
+/// 同一选项字母重复出现时保留先到的一行，字母记入 duplicate_labels。
 pub fn parse_quiz(content : String) -> Array[Question] {
   let questions : Array[Question] = []
   let mut stem = ""
   let mut options : Array[String] = []
   let mut answer = ""
   let mut explanation = ""
+  let mut duplicate_labels = ""
   let mut started = false
+  // committed：当前题已由题号/选项/答案/解析确认；
+  // 未确认的暂存题干在题号到达时按前言丢弃。
+  let mut committed = false
   let mut in_explanation = false
+  let mut skipping_section = false
   fn flush(
     questions : Array[Question],
     stem : String,
     options : Array[String],
     answer : String,
     explanation : String,
+    duplicate_labels : String,
     started : Bool,
   ) -> Unit {
     if started {
@@ -293,6 +405,7 @@ pub fn parse_quiz(content : String) -> Array[Question] {
         options,
         answer,
         explanation,
+        duplicate_labels,
       })
     }
   }
@@ -303,13 +416,20 @@ pub fn parse_quiz(content : String) -> Array[Question] {
     }
     match question_stem(line) {
       Some(s) => {
-        flush(questions, stem, options, answer, explanation, started)
+        if committed {
+          flush(
+            questions, stem, options, answer, explanation, duplicate_labels, started,
+          )
+        }
         stem = s
         options = []
         answer = ""
         explanation = ""
+        duplicate_labels = ""
         started = true
+        committed = true
         in_explanation = false
+        skipping_section = false
         continue
       }
       None => ()
@@ -319,10 +439,17 @@ pub fn parse_quiz(content : String) -> Array[Question] {
         if !started {
           started = true
         }
+        committed = true
+        skipping_section = false
         while options.length() <= idx {
           options.push("")
         }
-        options[idx] = text
+        if options[idx].trim().is_empty() {
+          options[idx] = text
+        } else {
+          duplicate_labels = duplicate_labels +
+            ('A'.to_int() + idx).unsafe_to_char().to_string()
+        }
         continue
       }
       None => ()
@@ -330,6 +457,8 @@ pub fn parse_quiz(content : String) -> Array[Question] {
     match answer_line(line) {
       Some(a) => {
         answer = a
+        committed = true
+        skipping_section = false
         continue
       }
       None => ()
@@ -338,9 +467,19 @@ pub fn parse_quiz(content : String) -> Array[Question] {
       Some(e) => {
         explanation = e
         in_explanation = true
+        committed = true
+        skipping_section = false
         continue
       }
       None => ()
+    }
+    if skipping_section {
+      continue
+    }
+    if is_section_heading(line) &&
+      (!started || !answer.is_empty() || !explanation.is_empty()) {
+      skipping_section = true
+      continue
     }
     // 无法识别的行：选项出现前并入题干；解析开始后并入解析；
     // 选项之后、答案之前视为最后一个选项的续写
@@ -361,7 +500,15 @@ pub fn parse_quiz(content : String) -> Array[Question] {
       in_explanation = true
     }
   }
-  flush(questions, stem, options, answer, explanation, started)
+  if committed {
+    flush(
+      questions, stem, options, answer, explanation, duplicate_labels, started,
+    )
+  } else if started && !options.is_empty() {
+    flush(
+      questions, stem, options, answer, explanation, duplicate_labels, started,
+    )
+  }
   questions
 }
 
@@ -394,11 +541,39 @@ fn normalize_stem(stem : String) -> String {
       c == '"' ||
       c == '\'' ||
       c == '“' ||
-      c == '”' {
+      c == '”' ||
+      c == '【' ||
+      c == '】' ||
+      c == '〈' ||
+      c == '〉' ||
+      c == '-' ||
+      c == '—' ||
+      c == '·' ||
+      c == '/' ||
+      c == '\\' ||
+      c == '|' ||
+      c == '#' ||
+      c == '*' ||
+      c == '_' {
       continue
     }
     if c >= 'A' && c <= 'Z' {
       out = out + (c.to_int() + 32).unsafe_to_char().to_string()
+    } else if c >= 'Ａ' && c <= 'Ｚ' {
+      out = out +
+        (c.to_int() - 'Ａ'.to_int() + 'a'.to_int())
+        .unsafe_to_char()
+        .to_string()
+    } else if c >= 'ａ' && c <= 'ｚ' {
+      out = out +
+        (c.to_int() - 'ａ'.to_int() + 'a'.to_int())
+        .unsafe_to_char()
+        .to_string()
+    } else if c >= '０' && c <= '９' {
+      out = out +
+        (c.to_int() - '０'.to_int() + '0'.to_int())
+        .unsafe_to_char()
+        .to_string()
     } else {
       out = out + c.to_string()
     }
@@ -414,6 +589,14 @@ pub fn check_questions(
 ) -> Report {
   let issues : Array[Issue] = []
   let seen : Array[String] = []
+  // min_options 钳制到 0..8，避免负数/超 A-H 上限的配置误报
+  let min_options = if options.min_options < 0 {
+    0
+  } else if options.min_options > 8 {
+    8
+  } else {
+    options.min_options
+  }
   if questions.is_empty() {
     issues.push({
       question_index: 0,
@@ -429,11 +612,11 @@ pub fn check_questions(
         message: "第 \{q.index} 题题干为空",
       })
     }
-    if q.options.length() < options.min_options {
+    if q.options.length() < min_options {
       issues.push({
         question_index: q.index,
         kind: TooFewOptions,
-        message: "第 \{q.index} 题只有 \{q.options.length()} 个选项，少于要求的 \{options.min_options} 个",
+        message: "第 \{q.index} 题只有 \{q.options.length()} 个选项，少于要求的 \{min_options} 个",
       })
     }
     // 选项重复（忽略空选项）
@@ -453,7 +636,8 @@ pub fn check_questions(
         message: "第 \{q.index} 题存在文本相同的选项",
       })
     }
-    if q.answer.is_empty() {
+    let answer = normalize_answer(q.answer)
+    if answer.is_empty() {
       issues.push({
         question_index: q.index,
         kind: MissingAnswer,
@@ -461,7 +645,7 @@ pub fn check_questions(
       })
     } else {
       let checked : Array[Char] = []
-      for c in q.answer {
+      for c in answer {
         if checked.contains(c) {
           continue
         }
@@ -494,9 +678,9 @@ pub fn check_questions(
     }
     // 答案字母重复（如 AA）
     let mut dup_answer = false
-    for i in 0..<q.answer.length() {
-      for j in (i + 1)..<q.answer.length() {
-        if q.answer[i] == q.answer[j] {
+    for i in 0..<answer.length() {
+      for j in (i + 1)..<answer.length() {
+        if answer[i] == answer[j] {
           dup_answer = true
         }
       }
@@ -505,7 +689,14 @@ pub fn check_questions(
       issues.push({
         question_index: q.index,
         kind: DuplicateAnswer,
-        message: "第 \{q.index} 题答案 \{q.answer} 中有重复字母",
+        message: "第 \{q.index} 题答案 \{answer} 中有重复字母",
+      })
+    }
+    if !q.duplicate_labels.is_empty() {
+      issues.push({
+        question_index: q.index,
+        kind: DuplicateOptionLabel,
+        message: "第 \{q.index} 题选项字母 \{q.duplicate_labels} 重复出现",
       })
     }
     if options.require_explanation && q.explanation.trim().is_empty() {
@@ -610,7 +801,7 @@ pub fn compute_stats(questions : Array[Question], report : Report) -> Stats {
   let counts : Array[Int32] = [0, 0, 0, 0, 0, 0, 0, 0]
   for q in questions {
     let unique : Array[Char] = []
-    for c in q.answer {
+    for c in normalize_answer(q.answer) {
       if !unique.contains(c) {
         unique.push(c)
       }
@@ -634,17 +825,24 @@ pub fn compute_stats(questions : Array[Question], report : Report) -> Stats {
   }
   let mut errors = 0
   let mut warnings = 0
-  let dirty : Array[Int32] = []
   for issue in report.issues {
     if issue.kind.severity() == "warning" {
       warnings = warnings + 1
     } else {
       errors = errors + 1
     }
-    if issue.question_index >= 1 &&
-      issue.question_index <= questions.length() &&
-      !dirty.contains(issue.question_index) {
-      dirty.push(issue.question_index)
+  }
+  // 按题目位置计零问题数：手工构造的 index 重复/越界也不高估通过率
+  let mut clean = 0
+  for q in questions {
+    let mut dirty = false
+    for issue in report.issues {
+      if issue.question_index == q.index {
+        dirty = true
+      }
+    }
+    if !dirty {
+      clean = clean + 1
     }
   }
   {
@@ -656,7 +854,7 @@ pub fn compute_stats(questions : Array[Question], report : Report) -> Stats {
     answer_counts: counts,
     error_count: errors,
     warning_count: warnings,
-    clean_questions: questions.length() - dirty.length(),
+    clean_questions: clean,
   }
 }
 
@@ -727,7 +925,7 @@ pub fn questions_to_json(questions : Array[Question]) -> String {
       out = out + "\"\{json_escape(opt)}\""
     }
     out = out +
-      "],\"answer\":\"\{json_escape(q.answer)}\",\"explanation\":\"\{json_escape(q.explanation)}\"}"
+      "],\"answer\":\"\{json_escape(q.answer)}\",\"explanation\":\"\{json_escape(q.explanation)}\",\"duplicate_labels\":\"\{json_escape(q.duplicate_labels)}\"}"
   }
   out + "]"
 }
