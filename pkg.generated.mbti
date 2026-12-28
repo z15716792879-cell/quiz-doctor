@@ -51,6 +51,7 @@ pub(all) enum IssueKind {
   EmptyQuizBank
   DuplicateOptionLabel
   ConflictingAnswer
+  BlankAnswerMismatch
 }
 pub fn IssueKind::label(Self) -> String
 pub fn IssueKind::name(Self) -> String

@@ -42,6 +42,7 @@ pub(all) enum IssueKind {
   EmptyQuizBank
   DuplicateOptionLabel
   ConflictingAnswer
+  BlankAnswerMismatch
 }
 
 ///|
@@ -60,6 +61,7 @@ pub fn IssueKind::name(self : IssueKind) -> String {
     EmptyQuizBank => "empty-quiz-bank"
     DuplicateOptionLabel => "duplicate-option-label"
     ConflictingAnswer => "conflicting-answer"
+    BlankAnswerMismatch => "blank-answer-mismatch"
   }
 }
 
@@ -79,6 +81,7 @@ pub fn IssueKind::label(self : IssueKind) -> String {
     EmptyQuizBank => "空题库"
     DuplicateOptionLabel => "选项字母重复"
     ConflictingAnswer => "答案冲突"
+    BlankAnswerMismatch => "填空答案个数不符"
   }
 }
 
@@ -105,6 +108,8 @@ pub fn IssueKind::suggestion(self : IssueKind) -> String {
       "同一字母的选项只保留一行，其余改字母或删除"
     ConflictingAnswer =>
       "同一题出现多个不同答案，核对后只保留一个正确答案"
+    BlankAnswerMismatch =>
+      "核对题干空数与答案个数，多个空的答案用「；」分隔逐空填写"
   }
 }
 
@@ -941,6 +946,257 @@ fn option_line(line : String, expected : Int32) -> (Int32, String)? {
 }
 
 ///|
+/// 罗马数字 token 值（i/ii/iii/iv/v/vi/vii/viii/ix/x，不分大小写，
+/// 及 Unicode Ⅰ-Ⅻ/ⅰ-ⅻ）；非罗马 token 返回 0。
+fn roman_value(token : String) -> Int32 {
+  if token.length() == 1 {
+    let v = token[0].to_int()
+    if v >= 0x2160 && v <= 0x216B {
+      return v - 0x2160 + 1
+    }
+    if v >= 0x2170 && v <= 0x217B {
+      return v - 0x2170 + 1
+    }
+  }
+  let lower_parts : Array[String] = []
+  for c in token {
+    if c >= 'A' && c <= 'Z' {
+      lower_parts.push((c.to_int() + 32).unsafe_to_char().to_string())
+    } else {
+      lower_parts.push(c.to_string())
+    }
+  }
+  match lower_parts.join("") {
+    "i" => 1
+    "ii" => 2
+    "iii" => 3
+    "iv" => 4
+    "v" => 5
+    "vi" => 6
+    "vii" => 7
+    "viii" => 8
+    "ix" => 9
+    "x" => 10
+    _ => 0
+  }
+}
+
+///|
+/// 从 s[start:] 读罗马 token，返回 (值, token 结束下标)；无则 (0, start)。
+/// ASCII token 要求全小写或全大写（"Iv" 这类混合不算，避免误判英文词）。
+fn roman_token_at(s : String, start : Int32) -> (Int32, Int32) {
+  if start >= s.length() {
+    return (0, start)
+  }
+  let v0 = s[start].to_int()
+  if (v0 >= 0x2160 && v0 <= 0x216B) || (v0 >= 0x2170 && v0 <= 0x217B) {
+    return (roman_value(s[start:start + 1].to_owned()), start + 1)
+  }
+  let mut end = start
+  let mut has_lower = false
+  let mut has_upper = false
+  while end < s.length() &&
+        (
+          s[end] == 'i' ||
+          s[end] == 'I' ||
+          s[end] == 'v' ||
+          s[end] == 'V' ||
+          s[end] == 'x' ||
+          s[end] == 'X'
+        ) {
+    if s[end] >= 'a' && s[end] <= 'z' {
+      has_lower = true
+    } else {
+      has_upper = true
+    }
+    end = end + 1
+  }
+  if end == start || (has_lower && has_upper) {
+    return (0, start)
+  }
+  let value = roman_value(s[start:end].to_owned())
+  if value == 0 {
+    (0, start)
+  } else {
+    (value, end)
+  }
+}
+
+///|
+/// 罗马选项行："i. 甲"、"II、乙"、"(iii) 丙"、"Ⅳ. 丁"。
+/// 返回 (下标, 文本)，下标为罗马值-1（i 对应 A 位）。
+/// 是否真作选项由调用方按期望下标与后续序列把关
+/// （材料中的 i/ii/iii 枚举、(i)(ii) 子题不得误拆）。
+fn roman_option_line(line : String) -> (Int32, String)? {
+  let s = trim_ws(line)
+  if s.length() < 2 {
+    return None
+  }
+  if s[0] == '(' || s[0] == '（' || s[0] == '【' || s[0] == '[' {
+    let (value, end) = roman_token_at(s, 1)
+    if value > 0 &&
+      end < s.length() &&
+      (s[end] == ')' || s[end] == '）' || s[end] == '】' || s[end] == ']') {
+      return Some((value - 1, trim_ws(s[end + 1:].to_owned())))
+    }
+    return None
+  }
+  let (value, end) = roman_token_at(s, 0)
+  if value > 0 && end < s.length() && is_option_sep(s[end]) {
+    return Some((value - 1, trim_ws(s[end + 1:].to_owned())))
+  }
+  None
+}
+
+///|
+/// 拆同行后续罗马选项："甲 ii. 乙 iii. 丙"（顺序递增、前置空格/分号）。
+fn split_inline_roman(
+  first_idx : Int32,
+  text : String,
+) -> Array[(Int32, String)] {
+  let result : Array[(Int32, String)] = []
+  let mut cur_idx = first_idx
+  let mut cur_start = 0
+  let mut i = 1
+  while i < text.length() {
+    let prev = text[i - 1]
+    let (value, end) = roman_token_at(text, i)
+    if value == cur_idx + 2 &&
+      (
+        prev == ' ' ||
+        prev == '\t' ||
+        prev == '\u{3000}' ||
+        prev == '；' ||
+        prev == ';'
+      ) &&
+      end < text.length() &&
+      is_option_sep(text[end]) {
+      result.push((cur_idx, trim_ws(text[cur_start:i - 1].to_owned())))
+      cur_idx = value - 1
+      cur_start = end + 1
+      i = end + 1
+    } else {
+      i = i + 1
+    }
+  }
+  result.push((cur_idx, trim_ws(text[cur_start:].to_owned())))
+  result
+}
+
+///|
+/// 题干行内嵌罗马选项："正确的是 i. 甲 ii. 乙 iii. 丙 iv. 丁"
+/// 至少 i/ii/iii 三项才拆；调用方还须确认后续没有 A/B 字母选项
+/// （材料枚举 i/ii/iii 后跟字母选项时不拆）。
+fn split_stem_inline_roman(stem : String) -> (String, Array[(Int32, String)]) {
+  let mut i = 1
+  while i < stem.length() {
+    let prev = stem[i - 1]
+    let (value, end) = roman_token_at(stem, i)
+    if value == 1 &&
+      (
+        prev == ' ' ||
+        prev == '\t' ||
+        prev == '\u{3000}' ||
+        prev == '：' ||
+        prev == ':'
+      ) &&
+      end < stem.length() &&
+      is_option_sep(stem[end]) {
+      let opts = split_inline_roman(0, trim_ws(stem[end + 1:].to_owned()))
+      if opts.length() >= 3 {
+        let mut prefix = trim_ws(stem[0:i].to_owned())
+        while prefix.has_suffix("：") || prefix.has_suffix(":") {
+          prefix = trim_ws(prefix[0:prefix.length() - 1].to_owned())
+        }
+        return (prefix, opts)
+      }
+      return (stem, [])
+    }
+    i = i + 1
+  }
+  (stem, [])
+}
+
+///|
+/// 罗马答案转字母："ii"->"B"、"III"->"C"、"Ⅱ"->"B"。
+/// 单字母 i/v/x 不转（可能是第 9/22/24 个字母选项），返回 ""。
+fn roman_answer_letter(s : String) -> String {
+  let t = trim_ws(s)
+  if t.length() == 1 {
+    let v = t[0].to_int()
+    if (v >= 0x2160 && v <= 0x216B) || (v >= 0x2170 && v <= 0x217B) {
+      return index_letter(roman_value(t) - 1)
+    }
+    return ""
+  }
+  let value = roman_value(t)
+  if value >= 2 {
+    index_letter(value - 1)
+  } else {
+    ""
+  }
+}
+
+///|
+/// 题干填空空数：____/＿＿＿ 下划线组与空括号（ ）/( ) 各算一空。
+fn count_blanks(stem : String) -> Int32 {
+  let mut count = 0
+  let mut i = 0
+  while i < stem.length() {
+    if stem[i] == '_' || stem[i] == '＿' {
+      let start = i
+      while i < stem.length() && (stem[i] == '_' || stem[i] == '＿') {
+        i = i + 1
+      }
+      if i - start >= 2 {
+        count = count + 1
+      }
+      continue
+    }
+    if stem[i] == '（' || stem[i] == '(' {
+      let mut j = i + 1
+      while j < stem.length() &&
+            (stem[j] == ' ' || stem[j] == '\t' || stem[j] == '\u{3000}') {
+        j = j + 1
+      }
+      if j < stem.length() && (stem[j] == '）' || stem[j] == ')') && j > i + 1 {
+        count = count + 1
+        i = j + 1
+        continue
+      }
+    }
+    i = i + 1
+  }
+  count
+}
+
+///|
+/// 多空答案段数：优先按 ；; 分段，其次 、，,，最后 /。
+/// （"1/2；3/4" 按分号计 2 段，不被分数斜杠误拆）
+fn answer_segment_count(answer : String) -> Int32 {
+  let t = trim_ws(answer)
+  if t.is_empty() {
+    return 0
+  }
+  for seps in [["；", ";"], ["、", "，", ","], ["/"]] {
+    let mut norm = t
+    for sep in seps {
+      norm = replace_all(norm, sep, "\u{1}")
+    }
+    let mut n = 0
+    for seg in norm.split("\u{1}") {
+      if !trim_ws(seg.to_owned()).is_empty() {
+        n = n + 1
+      }
+    }
+    if n >= 2 {
+      return n
+    }
+  }
+  1
+}
+
+///|
 /// 拆同行后续选项："上海 B. 北京 C. 广州"（首选项文本中含
 /// 顺序递增的后续字母标记，前置空格/分号）拆为多个选项。
 fn split_inline_options(
@@ -1051,6 +1307,155 @@ fn is_judge_word(s : String) -> Bool {
 }
 
 ///|
+/// 编号多空答案："(1)H2O (2)CO2"、"（1）北京 （2）上海"、
+/// "1.北京 2.上海"、"①北京 ②上海"、"空1：北京；空2：上海"
+/// 归一为 "H2O；CO2" 式分段文本；不足两段或编号不从 1 递增返回 ""。
+fn parse_numbered_answer(s : String) -> String {
+  let markers : Array[(Int32, Int32, Int32)] = []
+  let mut expected = 1
+  let mut i = 0
+  while i < s.length() {
+    let at_boundary = i == 0 ||
+      s[i - 1] == ' ' ||
+      s[i - 1] == '\t' ||
+      s[i - 1] == '\u{3000}' ||
+      s[i - 1] == '；' ||
+      s[i - 1] == ';' ||
+      s[i - 1] == '，' ||
+      s[i - 1] == ','
+    if at_boundary {
+      let mut num = 0
+      let mut end = i
+      if (s[i] == '(' || s[i] == '（') &&
+        i + 2 < s.length() &&
+        s[i + 1] >= '0' &&
+        s[i + 1] <= '9' {
+        let mut j = i + 1
+        while j < s.length() && s[j] >= '0' && s[j] <= '9' {
+          j = j + 1
+        }
+        if j < s.length() && (s[j] == ')' || s[j] == '）') {
+          num = parse_int(s[i + 1:j].to_owned())
+          end = j + 1
+        }
+      } else if s[i].to_int() >= 0x2460 && s[i].to_int() <= 0x2473 {
+        num = s[i].to_int() - 0x2460 + 1
+        end = i + 1
+      } else if s[i] == '空' &&
+        i + 1 < s.length() &&
+        s[i + 1] >= '0' &&
+        s[i + 1] <= '9' {
+        let mut j = i + 1
+        while j < s.length() && s[j] >= '0' && s[j] <= '9' {
+          j = j + 1
+        }
+        if j < s.length() && (s[j] == '：' || s[j] == ':' || s[j] == '、') {
+          num = parse_int(s[i + 1:j].to_owned())
+          end = j + 1
+        }
+      } else if s[i] >= '0' && s[i] <= '9' {
+        let mut j = i
+        while j < s.length() && s[j] >= '0' && s[j] <= '9' {
+          j = j + 1
+        }
+        if j < s.length() &&
+          (s[j] == '.' || s[j] == '、' || s[j] == ')' || s[j] == '）') &&
+          j + 1 < s.length() &&
+          !(s[j + 1] >= '0' && s[j + 1] <= '9') {
+          num = parse_int(s[i:j].to_owned())
+          end = j + 1
+        }
+      }
+      if num == expected && num > 0 {
+        markers.push((num, i, end))
+        expected = expected + 1
+        i = end
+        continue
+      }
+    }
+    i = i + 1
+  }
+  if markers.length() < 2 || markers[0].1 != 0 {
+    return ""
+  }
+  let parts : Array[String] = []
+  for k, marker in markers {
+    let seg_end = if k + 1 < markers.length() {
+      markers[k + 1].1
+    } else {
+      s.length()
+    }
+    let mut seg = trim_ws(s[marker.2:seg_end].to_owned())
+    while !seg.is_empty() &&
+          (
+            seg[seg.length() - 1] == '；' ||
+            seg[seg.length() - 1] == ';' ||
+            seg[seg.length() - 1] == '，' ||
+            seg[seg.length() - 1] == ',' ||
+            seg[seg.length() - 1] == '、'
+          ) {
+      seg = trim_ws(seg[0:seg.length() - 1].to_owned())
+    }
+    if seg.is_empty() {
+      return ""
+    }
+    parts.push(seg)
+  }
+  parts.join("；")
+}
+
+///|
+/// 图片答案提取字母："![B图](b.png)"、"![图B](x.png)"、"![](b.png)" -> "B"；
+/// alt/文件名无明确字母返回 ""（整串按文本答案处理）。
+fn image_answer_letter(s : String) -> String {
+  if !s.has_prefix("![") {
+    return ""
+  }
+  let mut alt_end = -1
+  let mut i = 2
+  while i + 1 < s.length() {
+    if s[i] == ']' && s[i + 1] == '(' {
+      alt_end = i
+      break
+    }
+    i = i + 1
+  }
+  if alt_end < 0 {
+    return ""
+  }
+  let alt = trim_ws(s[2:alt_end].to_owned())
+  if alt.length() >= 1 &&
+    letter_index(alt[0].to_int().unsafe_to_char()) >= 0 &&
+    (alt.length() == 1 || letter_index(alt[1].to_int().unsafe_to_char()) < 0) {
+    return index_letter(letter_index(alt[0].to_int().unsafe_to_char()))
+  }
+  if alt.length() >= 2 &&
+    alt[0] == '图' &&
+    letter_index(alt[1].to_int().unsafe_to_char()) >= 0 {
+    return index_letter(letter_index(alt[1].to_int().unsafe_to_char()))
+  }
+  let rest = s[alt_end + 2:].to_owned()
+  let mut name_end = rest.length()
+  let mut j = 0
+  while j < rest.length() {
+    if rest[j] == '.' || rest[j] == ')' || rest[j] == ' ' {
+      name_end = j
+      break
+    }
+    j = j + 1
+  }
+  let name = rest[0:name_end].to_owned()
+  let base = match name.split("/").last() {
+    Some(b) => b.to_owned()
+    None => name
+  }
+  if base.length() == 1 && letter_index(base[0].to_int().unsafe_to_char()) >= 0 {
+    return index_letter(letter_index(base[0].to_int().unsafe_to_char()))
+  }
+  ""
+}
+
+///|
 /// 解析答案行冒号后的值：字母答案返回大写字母串（"B"、"AB"、"B、D"、
 /// "B. 北京" 取 B）；判断/填空文本答案原样返回（"对"、"北京"、"Beijing"）。
 fn parse_answer_value(rest : String) -> String {
@@ -1077,6 +1482,32 @@ fn parse_answer_value(rest : String) -> String {
   }
   if is_judge_word(s) {
     return s
+  }
+  // LaTeX 包裹的答案："$B$"、"\\(B\\)"、"\\[B\\]"
+  if s.length() >= 3 && s[0] == '$' && s[s.length() - 1] == '$' {
+    return parse_answer_value(trim_ws(s[1:s.length() - 1].to_owned()))
+  }
+  if s.length() >= 5 &&
+    s[0] == '\\' &&
+    (s[1] == '(' || s[1] == '[') &&
+    s[s.length() - 2] == '\\' &&
+    (s[s.length() - 1] == ')' || s[s.length() - 1] == ']') {
+    return parse_answer_value(trim_ws(s[2:s.length() - 2].to_owned()))
+  }
+  // 图片答案："![B图](b.png)" 取字母
+  let img_letter = image_answer_letter(s)
+  if !img_letter.is_empty() {
+    return img_letter
+  }
+  // 罗马答案："ii"->B、"III"->C、"Ⅱ"->B（单字母 i/v/x 不转）
+  let roman_letter = roman_answer_letter(s)
+  if !roman_letter.is_empty() {
+    return roman_letter
+  }
+  // 编号多空答案："(1)H2O (2)CO2" 归一为分段文本
+  let numbered = parse_numbered_answer(s)
+  if !numbered.is_empty() {
+    return numbered
   }
   // "(B) Paris"：括号字母 + 文本
   if s.length() >= 3 &&
@@ -1986,7 +2417,9 @@ pub fn parse_quiz(content : String) -> Array[Question] {
           pairs.length() >= 2 ||
           (pairs.length() == 1 && summary_prefix_len >= 5)
         ) &&
-        is_pure_summary_line(rest) {
+        is_pure_summary_line(rest) &&
+        !rest.has_prefix("(") &&
+        !rest.has_prefix("（") {
         for pair in pairs {
           summary.push(pair)
         }
@@ -2125,7 +2558,46 @@ pub fn parse_quiz(content : String) -> Array[Question] {
             conflicting_answers,
           })
         }
-        let (stem_text, inline_opts) = split_stem_inline(s)
+        let (stem_text0, inline_opts0) = split_stem_inline(s)
+        // 题干内嵌罗马选项；后续若有 A/B 字母选项则是材料枚举，不拆
+        let (stem_text, inline_opts) = if inline_opts0.is_empty() {
+          let (rprefix, ropts) = split_stem_inline_roman(s)
+          let mut letter_ahead = false
+          let mut saw_a = false
+          let mut peek = li
+          let mut scanned = 0
+          while peek < lines.length() && scanned < 6 {
+            let ahead = trim_ws(lines[peek])
+            peek = peek + 1
+            if ahead.is_empty() {
+              continue
+            }
+            scanned = scanned + 1
+            if answer_line(ahead) is Some(_) ||
+              explanation_line(ahead) is Some(_) ||
+              question_line(ahead) is Some(_) {
+              break
+            }
+            match option_line(ahead, 0) {
+              Some((0, _)) => saw_a = true
+              Some((idx2, _)) =>
+                if saw_a && idx2 > 0 && roman_option_line(ahead) is None {
+                  letter_ahead = true
+                }
+              None => ()
+            }
+            if letter_ahead {
+              break
+            }
+          }
+          if letter_ahead {
+            (stem_text0, inline_opts0)
+          } else {
+            (rprefix, ropts)
+          }
+        } else {
+          (stem_text0, inline_opts0)
+        }
         stem_parts = material_prefix
         if !stem_text.is_empty() {
           stem_parts.push(stem_text)
@@ -2168,6 +2640,103 @@ pub fn parse_quiz(content : String) -> Array[Question] {
         }
         None => ()
       }
+    }
+    // 罗马选项行：下标须等于期望位置（i 在 A 位、ii 在 B 位…）；
+    // 首项 i 还须后续确有 ii/iii 序列且其后不是 A 字母选项
+    // （材料枚举 i/ii/iii、(i)(ii) 子题不误拆为选项）
+    match roman_option_line(opt_line_text) {
+      Some((ridx, rtext)) =>
+        if !in_explanation &&
+          (answer.is_empty() || options.is_empty() || answer_before_options) &&
+          ridx == expected {
+          let mut roman_ok = expected > 0
+          if expected == 0 {
+            if split_inline_roman(0, rtext).length() >= 3 {
+              roman_ok = true
+            } else {
+              let mut seq = 1
+              let mut peek = li
+              let mut scanned = 0
+              while peek < lines.length() && scanned < 8 && seq < 3 {
+                let ahead = trim_ws(lines[peek])
+                peek = peek + 1
+                if ahead.is_empty() {
+                  continue
+                }
+                scanned = scanned + 1
+                match roman_option_line(ahead) {
+                  Some((aidx, atext)) =>
+                    if aidx == seq {
+                      seq = seq +
+                        1 +
+                        (split_inline_roman(aidx, atext).length() - 1)
+                    } else {
+                      break
+                    }
+                  None => break
+                }
+              }
+              if seq >= 3 {
+                roman_ok = true
+                // 序列后紧跟 A 字母选项：是材料枚举 + 字母选项，不拆
+                let mut peek2 = peek
+                let mut scanned2 = 0
+                while peek2 < lines.length() && scanned2 < 4 {
+                  let ahead = trim_ws(lines[peek2])
+                  peek2 = peek2 + 1
+                  if ahead.is_empty() {
+                    continue
+                  }
+                  scanned2 = scanned2 + 1
+                  match option_line(ahead, 0) {
+                    Some((0, _)) =>
+                      if roman_option_line(ahead) is None {
+                        roman_ok = false
+                      }
+                    _ => ()
+                  }
+                  break
+                }
+              }
+            }
+          }
+          if !roman_ok && ridx == 0 && expected == 0 {
+            // i/(i) 开头但无 ii/iii 选项序列：是子题/材料枚举，
+            // 并入题干，不能按字母 I 生成 9 个选项
+            stem_parts.push(trimmed)
+            started = true
+            continue
+          }
+          if roman_ok {
+            if !started {
+              started = true
+            }
+            committed = true
+            skipping_section = false
+            for opt in split_inline_roman(ridx, rtext) {
+              while options.length() <= opt.0 {
+                options.push("")
+              }
+              let mut opt_text = trim_ws(opt.1)
+              if opt_text.has_suffix(" *") ||
+                opt_text.has_suffix(" ✓") ||
+                opt_text.has_suffix(" ✔") {
+                marked_answer = index_letter(opt.0)
+                opt_text = trim_ws(opt_text[0:opt_text.length() - 2].to_owned())
+              }
+              if line_marked && opt.0 == ridx {
+                marked_answer = index_letter(opt.0)
+              }
+              if trim_ws(options[opt.0]).is_empty() {
+                options[opt.0] = opt_text
+              } else if !duplicate_labels.contains(index_letter(opt.0)) {
+                duplicate_labels = duplicate_labels + index_letter(opt.0)
+              }
+            }
+            continue
+          }
+        }
+      None => ()
     }
     match option_line(opt_line_text, expected) {
       Some((idx, text)) =>
@@ -2345,7 +2914,12 @@ pub fn parse_quiz(content : String) -> Array[Question] {
     }
     // 无题号题干行内嵌选项："首都是？ A. 上海 B. 北京 …"
     if options.is_empty() && !in_explanation && answer.is_empty() {
-      let (prefix, inline_opts) = split_stem_inline(trimmed)
+      let (prefix0, inline_opts0) = split_stem_inline(trimmed)
+      let (prefix, inline_opts) = if inline_opts0.is_empty() {
+        split_stem_inline_roman(trimmed)
+      } else {
+        (prefix0, inline_opts0)
+      }
       if inline_opts.length() >= 2 {
         if !prefix.is_empty() {
           stem_parts.push(prefix)
@@ -2363,7 +2937,15 @@ pub fn parse_quiz(content : String) -> Array[Question] {
     }
     // 无法识别的行：选项出现前并入题干；解析开始后并入解析；
     // 选项之后、答案之前视为最后一个选项的续写
-    if options.is_empty() && !in_explanation {
+    if !answer.is_empty() &&
+      options.is_empty() &&
+      !in_explanation &&
+      count_blanks(join_parts(stem_parts)) >= 2 &&
+      answer_segment_count(answer) < count_blanks(join_parts(stem_parts)) {
+      // 多空填空答案逐行续写："答案：北京" 后一行 "上海" 是第二空
+      answer = answer + "；" + trimmed
+      committed = true
+    } else if options.is_empty() && !in_explanation {
       stem_parts.push(trimmed)
       started = true
     } else if in_explanation {
@@ -2713,29 +3295,36 @@ fn normalize_stem(stem : String) -> String {
       c == '?' ||
       c == '！' ||
       c == '!' ||
-      c == '（' ||
-      c == '）' ||
-      c == '(' ||
-      c == ')' ||
-      c == '《' ||
-      c == '》' ||
       c == '"' ||
       c == '\'' ||
       c == '“' ||
-      c == '”' ||
-      c == '【' ||
-      c == '】' ||
-      c == '〈' ||
-      c == '〉' ||
-      c == '-' ||
-      c == '—' ||
-      c == '·' ||
-      c == '/' ||
-      c == '\\' ||
-      c == '|' ||
-      c == '#' ||
-      c == '*' ||
-      c == '_' {
+      c == '”' {
+      // 只去句读标点；负号/分数斜杠/乘号/括号/下划线等数学符号保留，
+      // 否则 1 与 -1、(1,2) 与 1,2、x_1 与 x1 会误判重复
+      continue
+    }
+    // 数学符号等价归一：减号/乘号/除号/上标/下标/ vulgar 分数
+    let math_norm = match v {
+      0x2212 => "-"
+      0x00D7 | 0x00B7 | 0x22C5 => "*"
+      0x00F7 => "/"
+      0x00B2 => "^2"
+      0x00B3 => "^3"
+      0x2074 => "^4"
+      0x207B => "^-"
+      0x2081 => "_1"
+      0x2082 => "_2"
+      0x2083 => "_3"
+      0x00BD => "1/2"
+      0x2153 => "1/3"
+      0x2154 => "2/3"
+      0x00BC => "1/4"
+      0x00BE => "3/4"
+      0x215B => "1/8"
+      _ => ""
+    }
+    if !math_norm.is_empty() {
+      parts.push(math_norm)
       continue
     }
     let decomposed = decompose_latin(c)
@@ -2805,6 +3394,31 @@ fn effective_answer(q : Question) -> (String, Bool) {
   }
   if !has_content {
     return ("", false)
+  }
+  // 数字答案指选项序号："答案：2" 且有选项时映射为 B
+  // （无选项的填空数字答案仍按文本处理）
+  if !q.options.is_empty() {
+    let mut all_digits = raw.length() > 0
+    for c in raw {
+      if c < '0' || c > '9' {
+        all_digits = false
+      }
+    }
+    if all_digits {
+      let n = parse_int(raw)
+      if n >= 1 && n <= q.options.length() {
+        return (index_letter(n - 1), false)
+      }
+    }
+    // 单字母罗马答案超出字母选项范围时按罗马值映射：
+    // 5 个罗马选项答案 "v" 是第 5 项 E，不是第 22 个字母选项
+    if raw.length() == 1 {
+      let li = letter_index(raw[0].to_int().unsafe_to_char())
+      let rv = roman_value(raw)
+      if li >= q.options.length() && rv >= 1 && rv <= q.options.length() {
+        return (index_letter(rv - 1), false)
+      }
+    }
   }
   let is_text = is_judge_word(raw) ||
     has_cjk_or_symbol ||
@@ -3077,6 +3691,18 @@ pub fn check_questions(
         kind: ConflictingAnswer,
         message: "第 \{q.index} 题答案 \{answer_text} 与后续答案 \{conflict_text} 冲突",
       })
+    }
+    // 多空填空：题干空数与答案段数不符（无选项的文本答案题）
+    if q.options.is_empty() && is_text_answer && !trim_ws(q.answer).is_empty() {
+      let blanks = count_blanks(q.stem)
+      if blanks >= 2 && answer_segment_count(q.answer) != blanks {
+        issues.push({
+          question_index: q.index,
+          question_position: pos + 1,
+          kind: BlankAnswerMismatch,
+          message: "第 \{q.index} 题题干有 \{blanks} 个空，答案只有 \{answer_segment_count(q.answer)} 个",
+        })
+      }
     }
     if options.require_explanation && trim_ws(q.explanation).is_empty() {
       issues.push({

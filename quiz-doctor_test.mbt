@@ -1125,3 +1125,87 @@ test "parse_quiz 双语 Passage 与双语答案行" {
   assert_eq(qs[0].answer, "B")
   assert_eq(qs[0].explanation, "passage")
 }
+
+///|
+test "罗马数字选项与答案映射" {
+  let content = "1. 下列说法正确的是\ni. 甲\nii. 乙\niii. 丙\niv. 丁\n答案：ii\n解析：略\n2. 下列正确的是\nI. 甲\nII. 乙\nIII. 丙\nIV. 丁\n答案：III\n解析：略\n3. 以下正确的是\nⅠ. 甲\nⅡ. 乙\nⅢ. 丙\nⅣ. 丁\n答案：Ⅱ\n解析：略\n"
+  let qs = @quiz-doctor.parse_quiz(content)
+  assert_eq(qs.length(), 3)
+  assert_eq(qs[0].options.length(), 4)
+  assert_eq(qs[0].options[1], "乙")
+  assert_eq(qs[0].answer, "B")
+  assert_eq(qs[1].answer, "C")
+  assert_eq(qs[2].options.length(), 4)
+  assert_eq(qs[2].answer, "B")
+  let report = @quiz-doctor.check_quiz(content, @quiz-doctor.default_options())
+  assert_eq(report.issues.length(), 0)
+}
+
+///|
+test "罗马内嵌选项与材料枚举不误拆" {
+  let content = "1. 下列说法正确的是 i. 甲 ii. 乙 iii. 丙 iv. 丁\n答案：ii\n解析：略\n2. 阅读材料：i. 第一点 ii. 第二点，下列正确的是\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n答案：B\n解析：略\n3. 阅读材料回答：\n(i) 作者是谁？\n(ii) 主旨是什么？\n答案：甲；乙\n解析：略\n"
+  let qs = @quiz-doctor.parse_quiz(content)
+  assert_eq(qs.length(), 3)
+  assert_eq(qs[0].options.length(), 4)
+  assert_eq(qs[0].answer, "B")
+  assert_eq(qs[1].options[1], "乙")
+  assert_eq(qs[2].options.length(), 0)
+  let report = @quiz-doctor.check_quiz(content, @quiz-doctor.default_options())
+  assert_eq(report.issues.length(), 0)
+}
+
+///|
+test "数学选项负号分数括号不误判重复" {
+  let content = "1. x 的值是\nA. 1\nB. -1\nC. 1/2\nD. -1/2\n答案：B\n解析：略\n2. 点坐标是\nA. (1,2)\nB. 1,2\nC. (2,1)\nD. (-1,2)\n答案：A\n解析：略\n3. 已知 $x^2=4$，解是\nA. $2$\nB. $-2$\nC. $\\pm2$\nD. $4$\n答案：$C$\n解析：略\n"
+  let qs = @quiz-doctor.parse_quiz(content)
+  assert_eq(qs[2].answer, "C")
+  let report = @quiz-doctor.check_quiz(content, @quiz-doctor.default_options())
+  assert_eq(report.issues.length(), 0)
+}
+
+///|
+test "数学等价选项判重" {
+  let content = "1. 值是\nA. ½\nB. 1/2\nC. x²\nD. x^2\n答案：A\n解析：略\n"
+  let kinds = kinds_of(
+    @quiz-doctor.check_quiz(content, @quiz-doctor.default_options()),
+  )
+  assert_true(kinds.contains("duplicate-option"))
+}
+
+///|
+test "图片题干选项与图片答案" {
+  let content = "1. 如图 ![三角形](tri.png) 中 AB 长是\nA. ![图A](a.png)\nB. ![图B](b.png)\nC. ![图C](c.png)\nD. ![图D](d.png)\n答案：![B图](b.png)\n解析：略\n2. 如图所示，求 x\n![图](1.png)\nA. 1\nB. 2\nC. 3\nD. 4\n答案：B\n解析：略\n3. 如图所示，求 x\n![图](2.png)\nA. 1\nB. 2\nC. 3\nD. 4\n答案：C\n解析：略\n"
+  let qs = @quiz-doctor.parse_quiz(content)
+  assert_eq(qs[0].answer, "B")
+  let report = @quiz-doctor.check_quiz(content, @quiz-doctor.default_options())
+  assert_eq(report.issues.length(), 0)
+}
+
+///|
+test "多空填空编号答案与逐行续写" {
+  let content = "1. 水的化学式是____，二氧化碳的化学式是____。\n答案：(1)H2O (2)CO2\n解析：略\n2. 首都是____，最大城市是____。\n答案：空1：北京；空2：上海\n解析：略\n3. 首都名称____，最大城市名称____。\n答案：北京\n上海\n解析：略\n4. 甲____乙____\n答案：①北京 ②上海\n解析：略\n"
+  let qs = @quiz-doctor.parse_quiz(content)
+  assert_eq(qs.length(), 4)
+  assert_eq(qs[0].answer, "H2O；CO2")
+  assert_eq(qs[1].answer, "北京；上海")
+  assert_eq(qs[2].answer, "北京；上海")
+  assert_eq(qs[3].answer, "北京；上海")
+  let report = @quiz-doctor.check_quiz(content, @quiz-doctor.default_options())
+  assert_eq(report.issues.length(), 0)
+}
+
+///|
+test "多空填空答案个数不符被检出" {
+  let content = "1. 甲是____，乙是____，丙是____。\n答案：1；2\n解析：略\n2. 甲是____，乙是____。\n答案：1；2\n解析：略\n"
+  let report = @quiz-doctor.check_quiz(content, @quiz-doctor.default_options())
+  let kinds = kinds_of(report)
+  assert_true(kinds.contains("blank-answer-mismatch"))
+  assert_eq(report.issues.length(), 1)
+}
+
+///|
+test "数字与单字母罗马答案按选项序号映射" {
+  let content = "1. 正确的是\ni. 甲\nii. 乙\niii. 丙\niv. 丁\nv. 戊\n答案：v\n解析：略\n2. 下列正确的是\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n答案：2\n解析：略\n"
+  let report = @quiz-doctor.check_quiz(content, @quiz-doctor.default_options())
+  assert_eq(report.issues.length(), 0)
+}

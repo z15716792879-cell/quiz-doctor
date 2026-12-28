@@ -4,7 +4,7 @@
 
 解析纯文本题库，自动检出空题库、缺答案、选项不足、重复题、
 答案不在选项、空题干、解析缺失、选项重复、空选项、答案字母重复、
-选项字母重复、答案冲突等问题，输出中文报告与逐条修复建议，并提供统计、JSON 与
+选项字母重复、答案冲突、填空答案个数不符等问题，输出中文报告与逐条修复建议，并提供统计、JSON 与
 Markdown 导出。纯函数、零第三方依赖，可嵌入 CLI、Web（Wasm）与 CI。
 
 > A dependency-free MoonBit library that lints plain-text quiz /
@@ -46,7 +46,19 @@ D. 深圳
   （`一、单选题`、`Part I:`、`Section A` 这类章节标题不算题目）；Aiken 无题号题干、Moodle GIFT 单行题（`::标题:: 题干 {~错 =对}`、`{TRUE}`）
 - 选项分隔符 `.` `、` `:` `：` `)`、括号式 `(A)` `【A】`、空格分隔，
   字母 A–Z、大小写与全角（`a.` `Ｂ.`）；同行多选项
-  `A. 甲 B. 乙 C. 丙 D. 丁` 与题干内嵌选项均可拆
+  `A. 甲 B. 乙 C. 丙 D. 丁` 与题干内嵌选项均可拆；
+  罗马数字选项 `i. 甲 ii. 乙 iii. 丙 iv. 丁`（含大写/括号/Unicode Ⅰ-Ⅳ、同行内嵌）
+  按序映射 A/B/C/D，罗马答案 `答案：ii`、数字答案 `答案：2` 同步映射，
+  材料枚举 i/ii/iii 与 (i)(ii) 子题不误拆为选项
+- 数学公式题：LaTeX 行内/行间 `$x^2$`、`$$…$$`、`\(…\)`、上标/分数/根号选项，
+  查重保留负号/斜杠/括号等数学符号（1 与 -1、(1,2) 与 1,2 不误判重复），
+  ½ 与 1/2、x² 与 x^2 等价判重；`答案：$B$` 可识别
+- 图片题：Markdown 图片 `![图](1.png)`、HTML `<img>`、`【图片】` 占位
+  在题干/选项中保留文件名区分不同图（同文案不同图不误判重复），
+  图片答案 `答案：![B图](b.png)` 提取字母
+- 多空填空：`____`/`（ ）` 多空，编号答案 `(1)H2O (2)CO2`、`空1：北京；空2：上海`、
+  `①北京 ②上海` 与逐行续写答案均可解析；空数与答案段数不符报
+  `blank-answer-mismatch`
 - 多选答案 `答案：AB`、`答案：a c d` 空格分隔、`Answer: A, B`、`Answers: A and C`，以及 `答案是B`、`答案为B`、`【答案】B`、
   `正确答案：B`、`参考答案：B`、`故选：B`、`Answer: B`、`Correct answer: B`、`The answer is Option B`、`ANSWER: B`（Aiken）；
   解析前缀 `【解析】`、`答案解析：`、`【详解】`、`Explanation:`、`Rationale:`；`Solution: B. …` 答案解析合一
@@ -66,7 +78,7 @@ D. 深圳
 
 完整示例题库见 [`examples/sample.txt`](examples/sample.txt)。
 
-## 质检规则（12 条）
+## 质检规则（13 条）
 
 | 规则 | 说明 | 严重程度 |
 |---|---|---|
@@ -82,12 +94,13 @@ D. 深圳
 | `duplicate-answer` | 答案字母重复（如 AA） | error |
 | `duplicate-option-label` | 选项字母重复（如两个 A） | error |
 | `conflicting-answer` | 同一题多个不同答案（含与答案汇总冲突） | error |
+| `blank-answer-mismatch` | 多空填空题干空数与答案个数不符 | error |
 
 ## 使用
 
 ```bash
 moon run cmd/main   # 内嵌示例：质检并输出中文报告 + Markdown + JSON
-moon test           # 运行全部测试（84 个）
+moon test           # 运行全部测试（92 个）
 ```
 
 示例输出（节选）：
