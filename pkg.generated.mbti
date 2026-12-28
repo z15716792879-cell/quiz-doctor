@@ -1,4 +1,4 @@
-// Generated file, DON'T EDIT IT
+// Generated using `moon info`, DON'T EDIT IT
 package "z15716792879-cell/quiz-doctor"
 
 import {
@@ -47,6 +47,7 @@ pub(all) enum IssueKind {
   MissingExplanation
   EmptyOption
   DuplicateAnswer
+  EmptyQuizBank
 }
 pub fn IssueKind::label(Self) -> String
 pub fn IssueKind::name(Self) -> String
@@ -73,6 +74,9 @@ pub(all) struct Report {
   question_count : Int32
   issues : Array[Issue]
 }
+pub fn Report::error_count(Self) -> Int32
+pub fn Report::has_errors(Self) -> Bool
+pub fn Report::warning_count(Self) -> Int32
 
 #derive(Eq, @debug.Debug)
 pub(all) struct Stats {

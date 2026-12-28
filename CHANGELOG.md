@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0 (2026-12-28)
+- 新增规则 empty-quiz-bank：空题库报 error，不再误报「全部通过」（共 10 条规则）
+- 解析增强：第N题题号、小写/全角选项字母、全角答案字母、选项与解析多行续写
+- 解析修正：「解析几何」等以「解析」开头的题干不再被误判为解析行
+- 查重归一化扩展（更多标点/全角空格/大小写），选项重复同样归一化比较
+- 统计修正：重复答案字母按单选计、答案分布去重、clean_questions 不为负
+- 新增 Report::has_errors / error_count / warning_count，方便 CI 拦截
+- JSON 控制字符转义为 \u00XX；Markdown 表格转义竖线
+- README 重写（安装/API 表/示例输出），README.md 与 README.mbt.md 同步
+- 测试 23 -> 31
+
 ## 0.2.0 (2026-12-28)
 - 新增规则 empty-option（空选项/编号跳号）、duplicate-answer（答案字母重复），共 9 条规则
 - 新增严重程度分级 IssueKind::severity（warning/error）

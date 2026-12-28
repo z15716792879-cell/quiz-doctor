@@ -154,10 +154,13 @@ test "render_report 全部通过" {
 }
 
 ///|
-test "空输入零题零问题" {
+test "空输入报 empty-quiz-bank 而非全部通过" {
   let report = @quiz-doctor.check_quiz("", @quiz-doctor.default_options())
   assert_eq(report.question_count, 0)
-  assert_eq(report.issues.length(), 0)
+  assert_true(kinds_of(report).contains("empty-quiz-bank"))
+  assert_true(report.has_errors())
+  let blank = @quiz-doctor.check_quiz("  \n\n", @quiz-doctor.default_options())
+  assert_true(kinds_of(blank).contains("empty-quiz-bank"))
 }
 
 ///|
@@ -235,4 +238,90 @@ test "stats_to_json 与 render_markdown" {
   let md = @quiz-doctor.render_markdown(report, stats)
   assert_true(md.contains("# 题库质检报告"))
   assert_true(md.contains("全部通过"))
+}
+
+///|
+test "parse_quiz 第N题与小写全角选项" {
+  let content = "第1题：首都是哪里？\na. 上海\nｂ. 北京\nC. 广州\nD. 深圳\n答案是Ｂ\n解析：北京。\n"
+  let qs = @quiz-doctor.parse_quiz(content)
+  assert_eq(qs.length(), 1)
+  assert_eq(qs[0].stem, "首都是哪里？")
+  assert_eq(qs[0].options[1], "北京")
+  assert_eq(qs[0].answer, "B")
+}
+
+///|
+test "parse_quiz 解析几何不被误判为解析行" {
+  let content = "1. 解析几何研究什么？\nA. 图形\nB. 声音\nC. 味道\nD. 温度\n答案：A\n解析：坐标与图形。\n"
+  let qs = @quiz-doctor.parse_quiz(content)
+  assert_eq(qs[0].stem, "解析几何研究什么？")
+  assert_eq(qs[0].explanation, "坐标与图形。")
+}
+
+///|
+test "parse_quiz 选项与解析多行续写" {
+  let content = "1. 题干\nA. 第一行\n续写部分\nB. 乙\nC. 丙\nD. 丁\n答案：A\n解析：\n因为甲正确。\n"
+  let qs = @quiz-doctor.parse_quiz(content)
+  assert_eq(qs[0].options[0], "第一行续写部分")
+  assert_eq(qs[0].explanation, "因为甲正确。")
+}
+
+///|
+test "check 选项重复忽略标点与大小写" {
+  let content = "1. 题干\nA. Beijing。\nB. beijing\nC. 丙\nD. 丁\n答案：A\n解析：略\n"
+  let kinds = kinds_of(
+    @quiz-doctor.check_quiz(content, @quiz-doctor.default_options()),
+  )
+  assert_true(kinds.contains("duplicate-option"))
+}
+
+///|
+test "check 重复答案字母不重复报 answer-not-in-options" {
+  let content = "1. 题干\nA. 甲\nB. 乙\n答案：EE\n解析：略\n"
+  let report = @quiz-doctor.check_quiz(content, {
+    min_options: 2,
+    require_explanation: true,
+  })
+  let mut n = 0
+  for issue in report.issues {
+    if issue.kind.name() == "answer-not-in-options" {
+      n = n + 1
+    }
+  }
+  assert_eq(n, 1)
+  assert_true(kinds_of(report).contains("duplicate-answer"))
+}
+
+///|
+test "compute_stats 重复字母按单选计且 clean 不为负" {
+  let content = "1. 题干\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n答案：AA\n解析：略\n"
+  let qs = @quiz-doctor.parse_quiz(content)
+  let report = @quiz-doctor.check_questions(qs, @quiz-doctor.default_options())
+  let stats = @quiz-doctor.compute_stats(qs, report)
+  assert_eq(stats.single_choice, 1)
+  assert_eq(stats.multiple_choice, 0)
+  assert_eq(stats.answer_counts[0], 1)
+  let empty_stats = @quiz-doctor.compute_stats(
+    [],
+    @quiz-doctor.check_quiz("", @quiz-doctor.default_options()),
+  )
+  assert_eq(empty_stats.clean_questions, 0)
+}
+
+///|
+test "Report error/warning 计数与 has_errors" {
+  let content = "1. 题干\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n答案：A\n"
+  let report = @quiz-doctor.check_quiz(content, @quiz-doctor.default_options())
+  assert_eq(report.warning_count(), 1)
+  assert_eq(report.error_count(), 0)
+  assert_true(!report.has_errors())
+}
+
+///|
+test "questions_to_json 控制字符转义为 unicode" {
+  let qs = @quiz-doctor.parse_quiz(
+    "1. 题干\u{0001}尾\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n答案：A\n解析：略\n",
+  )
+  let json = @quiz-doctor.questions_to_json(qs)
+  assert_true(json.contains("\\u0001"))
 }

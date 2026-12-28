@@ -1,7 +1,15 @@
 # quiz-doctor — 题库质检工具（MoonBit）
 
-解析纯文本题库，自动检出缺答案、选项不足、重复题、答案不在选项、
-空题干、解析缺失、选项重复、空选项、答案字母重复等问题，输出中文报告和逐条修复建议。
+[![check](https://github.com/z15716792879-cell/quiz-doctor/actions/workflows/stable_check.yml/badge.svg)](https://github.com/z15716792879-cell/quiz-doctor/actions/workflows/stable_check.yml)
+
+解析纯文本题库，自动检出空题库、缺答案、选项不足、重复题、
+答案不在选项、空题干、解析缺失、选项重复、空选项、答案字母重复
+等问题，输出中文报告与逐条修复建议，并提供统计、JSON 与
+Markdown 导出。纯函数、零第三方依赖，可嵌入 CLI、Web（Wasm）与 CI。
+
+> A dependency-free MoonBit library that lints plain-text quiz /
+> question-bank files (missing answers, duplicate questions, too few
+> options, …) and renders Chinese reports, stats, JSON and Markdown.
 
 ## 为什么做这个 / 与现有库的区别
 
@@ -10,6 +18,12 @@ MoonBit 生态里题库/教育类工具是空白领域。本项目为原创实�
 不移植任何现有字幕、文本处理库；解析器与质检规则均为从零设计，
 面向教师、教资/公务员备考资料整理者、在线教育题库运营的真实痛点：
 题库导入系统前先自查，避免缺答案、重复题流入学员端。
+
+## 安装
+
+```bash
+moon add z15716792879-cell/quiz-doctor
+```
 
 ## 输入格式
 
@@ -23,70 +37,89 @@ D. 深圳
 解析：北京是中国的首都。
 ```
 
-容错：BOM、CRLF、题号分隔符 `.` `、` `)`、选项分隔符 `.` `、` `:` `：`、
-多选答案 `答案：AB`、题干多行续写、【答案】【解析】写法。
+容错处理：
 
-## 质检规则
+- BOM、CRLF；题号 `1.` `1、` `1)` `第1题：`
+- 选项分隔符 `.` `、` `:` `：` `)`，选项字母大小写与全角（`a.` `Ｂ.`）
+- 多选答案 `答案：AB`，以及 `答案是B`、`【答案】B`、`【解析】…`
+- 题干、选项、解析均可多行续写；选项乱序到达时按字母归位
 
-| 规则 | 说明 |
-|---|---|
-| empty-stem | 题干为空 |
-| too-few-options | 选项少于要求（默认 4，判断题可设 2） |
-| missing-answer | 没有答案行 |
-| answer-not-in-options | 答案字母超出已有选项 |
-| duplicate-question | 题干归一化后与前面题目重复 |
-| duplicate-option | 同题选项文本相同 |
-| missing-explanation | 没有解析（可关闭，warning） |
-| empty-option | 选项为空/编号跳号（如漏写 B） |
-| duplicate-answer | 答案字母重复（如 AA） |
+完整示例题库见 [`examples/sample.txt`](examples/sample.txt)。
+
+## 质检规则（10 条）
+
+| 规则 | 说明 | 严重程度 |
+|---|---|---|
+| `empty-quiz-bank` | 题库为空/未解析到任何题目 | error |
+| `empty-stem` | 题干为空 | error |
+| `too-few-options` | 选项少于要求（默认 4，判断题可设 2） | error |
+| `missing-answer` | 没有答案行 | error |
+| `answer-not-in-options` | 答案字母超出已有选项或指向空选项 | error |
+| `duplicate-question` | 题干归一化（去标点/空白/大小写）后与前面题目重复 | error |
+| `duplicate-option` | 同题选项归一化后文本相同 | error |
+| `missing-explanation` | 没有解析（可关闭） | warning |
+| `empty-option` | 选项为空/编号跳号（如漏写 B） | error |
+| `duplicate-answer` | 答案字母重复（如 AA） | error |
 
 ## 使用
 
 ```bash
-moon run cmd/main   # 内嵌示例：质检并输出中文报告
-moon test           # 运行全部测试
+moon run cmd/main   # 内嵌示例：质检并输出中文报告 + Markdown + JSON
+moon test           # 运行全部测试（31 个）
 ```
 
-库 API：`parse_quiz` / `check_questions` / `check_quiz` /
-`render_report` / `default_options`，纯函数、零第三方依赖，
-宿主读入文件文本后调用即可，可嵌入 CLI、Web（Wasm）与 CI。
+示例输出（节选）：
 
-v0.2 新增：
+```text
+题库质检报告：共 3 题，发现 4 个问题
+- [选项不足] 第 2 题只有 2 个选项，少于要求的 4 个；建议：…
+- [答案不在选项中] 第 2 题答案 C 不在已有选项中；建议：…
+- [解析缺失] 第 2 题没有解析；建议：…
+- [重复题] 第 3 题与前面某题题干重复；建议：…
+```
 
-- 严重程度分级：`IssueKind::severity()`，解析缺失为 `warning`，其余为 `error`
-- 统计：`compute_stats(questions, report)` 输出单选/多选/缺答案数、
-  A–H 答案分布、解析覆盖、error/warning 数与零问题题目数（可算通过率）
-- JSON 导出：`report_to_json` / `questions_to_json` / `stats_to_json`，
-  供 CI 脚本消费或导入其他题库系统
-- Markdown 报告：`render_markdown(report, stats)`，适合贴进 PR/验收文档
+## 库 API
+
+| 函数 | 说明 |
+|---|---|
+| `parse_quiz(content)` | 解析题库文本为 `Array[Question]` |
+| `check_questions(questions, options)` | 对题目数组质检，返回 `Report` |
+| `check_quiz(content, options)` | 一步到位：解析 + 质检 |
+| `default_options()` | 默认选项：至少 4 个选项、要求解析 |
+| `render_report(report)` | 中文文本报告，每条问题附修复建议 |
+| `render_markdown(report, stats)` | Markdown 报告，适合贴进 PR/验收文档 |
+| `compute_stats(questions, report)` | 单选/多选/缺答案、A–H 答案分布、解析覆盖、error/warning、零问题题目数 |
+| `report_to_json(report)` | 报告 JSON，供 CI 脚本消费 |
+| `questions_to_json(questions)` | 题目 JSON 数组，供导入其他题库系统 |
+| `stats_to_json(stats)` | 统计 JSON |
+| `Report::has_errors()` / `error_count()` / `warning_count()` | CI 拦截判断与计数 |
+| `IssueKind::name()` / `label()` / `severity()` / `suggestion()` | 规则英文标识、中文名、严重程度、修复建议 |
 
 ```moonbit nocheck
 let questions = @quiz_doctor.parse_quiz(content)
 let report = @quiz_doctor.check_questions(questions, @quiz_doctor.default_options())
-let stats = @quiz_doctor.compute_stats(questions, report)
-println(@quiz_doctor.render_markdown(report, stats))
-println(@quiz_doctor.report_to_json(report)) // CI 中 error_count > 0 时拦截导入
+if report.has_errors() {
+  // CI 中拦截导入，并把 Markdown 报告贴到 PR
+  println(@quiz_doctor.render_markdown(report, @quiz_doctor.compute_stats(questions, report)))
+}
+println(@quiz_doctor.report_to_json(report))
 ```
 
-v0.2 新增：
+宿主程序读入文件文本后调用同一组 API 即可处理真实题库；
+`cmd/main` 是可直接运行的完整示例。
 
-- 严重程度分级：`IssueKind::severity()`，解析缺失为 `warning`，其余为 `error`
-- 统计：`compute_stats(questions, report)` 输出单选/多选/缺答案数、
-  A–H 答案分布、解析覆盖、error/warning 数与零问题题目数（可算通过率）
-- JSON 导出：`report_to_json` / `questions_to_json` / `stats_to_json`，
-  供 CI 脚本消费或导入其他题库系统
-- Markdown 报告：`render_markdown(report, stats)`，适合贴进 PR/验收文档
+## 开发
 
-```moonbit nocheck
-let questions = @quiz_doctor.parse_quiz(content)
-let report = @quiz_doctor.check_questions(questions, @quiz_doctor.default_options())
-let stats = @quiz_doctor.compute_stats(questions, report)
-println(@quiz_doctor.render_markdown(report, stats))
-println(@quiz_doctor.report_to_json(report)) // CI 中 error_count > 0 时拦截导入
+```bash
+moon check --deny-warn
+moon fmt
+moon test
+moon run cmd/main
 ```
 
-示例题库见 `examples/sample.txt`。
+CI 在 ubuntu / macos / windows 三系统上跑 check、format diff 与
+debug/release 测试。版本变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## License
 
-MIT
+MIT，见 [LICENSE](LICENSE)。

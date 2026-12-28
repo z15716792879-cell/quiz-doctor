@@ -1,9 +1,10 @@
 ///|
 /// quiz-doctor: 题库质检工具库。
 ///
-/// 解析常见纯文本题库格式（题干 / A-D 选项 / 答案 / 解析），
-/// 检测缺答案、选项不足、重复题、答案不在选项、空题干、
-/// 解析缺失、选项重复等问题，输出中文报告与修复建议。
+/// 解析常见纯文本题库格式（题干 / A-H 选项 / 答案 / 解析），
+/// 检测空题库、缺答案、选项不足、重复题、答案不在选项、空题干、
+/// 解析缺失、选项重复、空选项、答案字母重复等问题，
+/// 输出中文报告、统计、JSON 与 Markdown 导出。
 /// 全部逻辑为纯函数、零第三方依赖，方便在 CLI、Web 与测试中复用。
 
 ///|
@@ -31,6 +32,7 @@ pub(all) enum IssueKind {
   MissingExplanation
   EmptyOption
   DuplicateAnswer
+  EmptyQuizBank
 }
 
 ///|
@@ -46,6 +48,7 @@ pub fn IssueKind::name(self : IssueKind) -> String {
     MissingExplanation => "missing-explanation"
     EmptyOption => "empty-option"
     DuplicateAnswer => "duplicate-answer"
+    EmptyQuizBank => "empty-quiz-bank"
   }
 }
 
@@ -62,6 +65,7 @@ pub fn IssueKind::label(self : IssueKind) -> String {
     MissingExplanation => "解析缺失"
     EmptyOption => "选项为空"
     DuplicateAnswer => "答案字母重复"
+    EmptyQuizBank => "空题库"
   }
 }
 
@@ -71,7 +75,7 @@ pub fn IssueKind::suggestion(self : IssueKind) -> String {
   match self {
     EmptyStem => "补全题干，或删除这道空题"
     TooFewOptions =>
-      "补齐到至少 4 个选项（判断题可在选项中写对/错）"
+      "补齐选项到要求的最少个数（判断题可设 min_options=2）"
     MissingAnswer => "补上「答案：X」一行"
     AnswerNotInOptions =>
       "核对答案字母与选项个数，改答案或补选项"
@@ -82,6 +86,8 @@ pub fn IssueKind::suggestion(self : IssueKind) -> String {
     EmptyOption =>
       "补全该选项文本，或删除多余的选项行并重新编号"
     DuplicateAnswer => "答案中同一字母只保留一次，如 AA 改为 A"
+    EmptyQuizBank =>
+      "确认题库文件不为空，且题干以题号开头（如「1.」或「第1题」）"
   }
 }
 
@@ -136,6 +142,28 @@ fn split_lines(content : String) -> Array[String] {
 /// 是则返回题干部分（可能为空串），否则返回 None。
 fn question_stem(line : String) -> String? {
   let s = line.trim().to_owned()
+  if s.has_prefix("第") {
+    let rest = s[1:].to_owned()
+    let mut j = 0
+    for c in rest {
+      if c.is_ascii_digit() {
+        j = j + 1
+      } else {
+        break
+      }
+    }
+    if j > 0 && j < rest.length() && rest[j] == '题' {
+      let mut tail = rest[j + 1:].trim().to_owned()
+      if tail.has_prefix(":") ||
+        tail.has_prefix("：") ||
+        tail.has_prefix(".") ||
+        tail.has_prefix("、") {
+        tail = tail[1:].trim().to_owned()
+      }
+      return Some(tail)
+    }
+    return None
+  }
   let mut i = 0
   for c in s {
     if c.is_ascii_digit() {
@@ -162,12 +190,27 @@ fn option_line(line : String) -> (Int32, String)? {
   if s.length() < 2 {
     return None
   }
-  let letter = s[0]
+  let raw = s[0]
+  let letter = if raw >= 'a' && raw <= 'h' {
+    (raw.to_int() - 32).unsafe_to_char()
+  } else if raw >= 'Ａ' && raw <= 'Ｈ' {
+    (raw.to_int() - 'Ａ'.to_int() + 'A'.to_int()).unsafe_to_char()
+  } else if raw >= 'ａ' && raw <= 'ｈ' {
+    (raw.to_int() - 'ａ'.to_int() + 'A'.to_int()).unsafe_to_char()
+  } else {
+    raw.to_int().unsafe_to_char()
+  }
   if letter < 'A' || letter > 'H' {
     return None
   }
   let sep = s[1]
-  if sep != '.' && sep != '、' && sep != ':' && sep != '：' && sep != ')' {
+  if sep != '.' &&
+    sep != '、' &&
+    sep != ':' &&
+    sep != '：' &&
+    sep != ')' &&
+    sep != '）' &&
+    sep != '．' {
     return None
   }
   Some((letter.to_int() - 'A'.to_int(), s[2:].trim().to_owned()))
@@ -179,7 +222,10 @@ fn option_line(line : String) -> (Int32, String)? {
 fn answer_line(line : String) -> String? {
   let s = line.trim().to_owned()
   let mut rest = ""
-  if s.has_prefix("答案") {
+  if s.has_prefix("答案：") ||
+    s.has_prefix("答案:") ||
+    s.has_prefix("答案是") ||
+    s.has_prefix("答案 ") {
     rest = s[2:].to_owned()
   } else if s.has_prefix("【答案】") {
     rest = s[4:].to_owned()
@@ -192,6 +238,16 @@ fn answer_line(line : String) -> String? {
       letters = letters + c.to_string()
     } else if c >= 'a' && c <= 'h' {
       letters = letters + (c.to_int() - 32).unsafe_to_char().to_string()
+    } else if c >= 'Ａ' && c <= 'Ｈ' {
+      letters = letters +
+        (c.to_int() - 'Ａ'.to_int() + 'A'.to_int())
+        .unsafe_to_char()
+        .to_string()
+    } else if c >= 'ａ' && c <= 'ｈ' {
+      letters = letters +
+        (c.to_int() - 'ａ'.to_int() + 'A'.to_int())
+        .unsafe_to_char()
+        .to_string()
     }
   }
   Some(letters)
@@ -202,12 +258,8 @@ fn answer_line(line : String) -> String? {
 /// 是则返回解析文本，否则返回 None。
 fn explanation_line(line : String) -> String? {
   let s = line.trim().to_owned()
-  if s.has_prefix("解析") {
-    let rest = s[2:].trim().to_owned()
-    if rest.has_prefix(":") || rest.has_prefix("：") {
-      return Some(rest[1:].trim().to_owned())
-    }
-    return Some(rest)
+  if s.has_prefix("解析：") || s.has_prefix("解析:") {
+    return Some(s[3:].trim().to_owned())
   }
   if s.has_prefix("【解析】") {
     return Some(s[4:].trim().to_owned())
@@ -225,6 +277,7 @@ pub fn parse_quiz(content : String) -> Array[Question] {
   let mut answer = ""
   let mut explanation = ""
   let mut started = false
+  let mut in_explanation = false
   fn flush(
     questions : Array[Question],
     stem : String,
@@ -256,6 +309,7 @@ pub fn parse_quiz(content : String) -> Array[Question] {
         answer = ""
         explanation = ""
         started = true
+        in_explanation = false
         continue
       }
       None => ()
@@ -283,11 +337,13 @@ pub fn parse_quiz(content : String) -> Array[Question] {
     match explanation_line(line) {
       Some(e) => {
         explanation = e
+        in_explanation = true
         continue
       }
       None => ()
     }
-    // 无法识别的行：选项出现前并入题干，之后并入解析
+    // 无法识别的行：选项出现前并入题干；解析开始后并入解析；
+    // 选项之后、答案之前视为最后一个选项的续写
     if options.is_empty() {
       if stem.is_empty() {
         stem = trimmed
@@ -295,8 +351,14 @@ pub fn parse_quiz(content : String) -> Array[Question] {
       } else {
         stem = stem + trimmed
       }
-    } else if !explanation.is_empty() {
+    } else if in_explanation {
       explanation = explanation + trimmed
+    } else if answer.is_empty() {
+      let last = options.length() - 1
+      options[last] = options[last] + trimmed
+    } else {
+      explanation = explanation + trimmed
+      in_explanation = true
     }
   }
   flush(questions, stem, options, answer, explanation, started)
@@ -310,17 +372,36 @@ fn normalize_stem(stem : String) -> String {
   for c in stem {
     if c == ' ' ||
       c == '\t' ||
+      c == '\u{3000}' ||
       c == '。' ||
       c == '，' ||
+      c == ',' ||
+      c == '、' ||
+      c == '；' ||
+      c == ';' ||
+      c == '：' ||
+      c == ':' ||
       c == '？' ||
       c == '?' ||
+      c == '！' ||
+      c == '!' ||
       c == '（' ||
       c == '）' ||
       c == '(' ||
-      c == ')' {
+      c == ')' ||
+      c == '《' ||
+      c == '》' ||
+      c == '"' ||
+      c == '\'' ||
+      c == '“' ||
+      c == '”' {
       continue
     }
-    out = out + c.to_string()
+    if c >= 'A' && c <= 'Z' {
+      out = out + (c.to_int() + 32).unsafe_to_char().to_string()
+    } else {
+      out = out + c.to_string()
+    }
   }
   out
 }
@@ -333,6 +414,13 @@ pub fn check_questions(
 ) -> Report {
   let issues : Array[Issue] = []
   let seen : Array[String] = []
+  if questions.is_empty() {
+    issues.push({
+      question_index: 0,
+      kind: EmptyQuizBank,
+      message: "题库为空，没有解析到任何题目",
+    })
+  }
   for q in questions {
     if q.stem.trim().is_empty() {
       issues.push({
@@ -352,7 +440,8 @@ pub fn check_questions(
     let mut dup_option = false
     for i in 0..<q.options.length() {
       for j in (i + 1)..<q.options.length() {
-        if !q.options[i].is_empty() && q.options[i] == q.options[j] {
+        if !normalize_stem(q.options[i]).is_empty() &&
+          normalize_stem(q.options[i]) == normalize_stem(q.options[j]) {
           dup_option = true
         }
       }
@@ -371,7 +460,12 @@ pub fn check_questions(
         message: "第 \{q.index} 题没有答案",
       })
     } else {
+      let checked : Array[Char] = []
       for c in q.answer {
+        if checked.contains(c) {
+          continue
+        }
+        checked.push(c)
         let idx = c.to_int() - 'A'.to_int()
         if idx < 0 ||
           idx >= q.options.length() ||
@@ -442,6 +536,30 @@ pub fn check_quiz(content : String, options : Options) -> Report {
 }
 
 ///|
+/// 报告中的 error 条数（解析缺失为 warning，其余为 error）。
+pub fn Report::error_count(self : Report) -> Int32 {
+  let mut n = 0
+  for issue in self.issues {
+    if issue.kind.severity() == "error" {
+      n = n + 1
+    }
+  }
+  n
+}
+
+///|
+/// 报告中的 warning 条数。
+pub fn Report::warning_count(self : Report) -> Int32 {
+  self.issues.length() - self.error_count()
+}
+
+///|
+/// 是否存在 error 级问题，CI 中可据此拦截题库导入。
+pub fn Report::has_errors(self : Report) -> Bool {
+  self.error_count() > 0
+}
+
+///|
 /// 把报告渲染成中文文本，每条问题附修复建议。
 pub fn render_report(report : Report) -> String {
   let mut out = "题库质检报告：共 \{report.question_count} 题，发现 \{report.issues.length()} 个问题\n"
@@ -491,14 +609,20 @@ pub fn compute_stats(questions : Array[Question], report : Report) -> Stats {
   let mut with_exp = 0
   let counts : Array[Int32] = [0, 0, 0, 0, 0, 0, 0, 0]
   for q in questions {
-    if q.answer.is_empty() {
+    let unique : Array[Char] = []
+    for c in q.answer {
+      if !unique.contains(c) {
+        unique.push(c)
+      }
+    }
+    if unique.is_empty() {
       missing = missing + 1
-    } else if q.answer.length() == 1 {
+    } else if unique.length() == 1 {
       single = single + 1
     } else {
       multiple = multiple + 1
     }
-    for c in q.answer {
+    for c in unique {
       let idx = c.to_int() - 'A'.to_int()
       if idx >= 0 && idx < 8 {
         counts[idx] = counts[idx] + 1
@@ -517,7 +641,9 @@ pub fn compute_stats(questions : Array[Question], report : Report) -> Stats {
     } else {
       errors = errors + 1
     }
-    if !dirty.contains(issue.question_index) {
+    if issue.question_index >= 1 &&
+      issue.question_index <= questions.length() &&
+      !dirty.contains(issue.question_index) {
       dirty.push(issue.question_index)
     }
   }
@@ -550,7 +676,12 @@ fn json_escape(s : String) -> String {
     } else if c == '\t' {
       out = out + "\\t"
     } else if c.to_int() < 32 {
-      out = out + " "
+      let hex = "0123456789abcdef"
+      let v = c.to_int()
+      out = out +
+        "\\u00" +
+        hex[v / 16].to_int().unsafe_to_char().to_string() +
+        hex[v % 16].to_int().unsafe_to_char().to_string()
     } else {
       out = out + c.to_string()
     }
@@ -632,7 +763,23 @@ pub fn render_markdown(report : Report, stats : Stats) -> String {
     "| 题号 | 类型 | 严重程度 | 问题 | 修复建议 |\n|---|---|---|---|---|\n"
   for issue in report.issues {
     out = out +
-      "| \{issue.question_index} | \{issue.kind.label()} | \{issue.kind.severity()} | \{issue.message} | \{issue.kind.suggestion()} |\n"
+      "| \{issue.question_index} | \{issue.kind.label()} | \{issue.kind.severity()} | \{md_escape(issue.message)} | \{md_escape(issue.kind.suggestion())} |\n"
+  }
+  out
+}
+
+///|
+/// 转义 Markdown 表格中的竖线与换行，避免破坏表格结构。
+fn md_escape(s : String) -> String {
+  let mut out = ""
+  for c in s {
+    if c == '|' {
+      out = out + "\\|"
+    } else if c == '\n' || c == '\r' {
+      out = out + " "
+    } else {
+      out = out + c.to_string()
+    }
   }
   out
 }
