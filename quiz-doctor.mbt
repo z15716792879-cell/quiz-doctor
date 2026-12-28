@@ -513,8 +513,11 @@ fn split_lines(content : String) -> Array[String] {
     text = text[1:].to_owned()
   }
   let lines : Array[String] = []
+  // 统一 CRLF 与旧 Mac 的单独 \r 换行，避免整份题库并成一行
   for line in text.split("\n") {
-    lines.push(clean_line(line.to_owned()))
+    for part in line.to_owned().split("\r") {
+      lines.push(clean_line(part.to_owned()))
+    }
   }
   lines
 }
@@ -563,6 +566,39 @@ fn is_heading_text(rest : String) -> Bool {
 /// 小数续行（"3.14 …"）与年份续行（"2024. 年…"）不是题号。
 fn question_line(line : String) -> (Int32, String)? {
   let s = trim_ws(line)
+  // 圈号题号：① 题干 … ⑩ 题干（U+2460..U+2473 为 1..20）
+  if !s.is_empty() && s[0] >= 0x2460 && s[0] <= 0x2473 {
+    let mut tail = trim_ws(s[1:].to_owned())
+    if tail.has_prefix(".") ||
+      tail.has_prefix("、") ||
+      tail.has_prefix("：") ||
+      tail.has_prefix(":") {
+      tail = trim_ws(tail[1:].to_owned())
+    }
+    return Some((s[0].to_int() - 0x2460 + 1, tail))
+  }
+  // 全角数字题号：１．题干 / １、题干
+  if !s.is_empty() && s[0] >= '０' && s[0] <= '９' {
+    let mut j = 0
+    let mut num = 0
+    while j < s.length() && s[j] >= '０' && s[j] <= '９' {
+      num = num * 10 + (s[j].to_int() - '０'.to_int())
+      j = j + 1
+    }
+    if j < s.length() &&
+      (
+        s[j] == '．' ||
+        s[j] == '.' ||
+        s[j] == '、' ||
+        s[j] == '）' ||
+        s[j] == ')' ||
+        s[j] == '：' ||
+        s[j] == ':'
+      ) {
+      return Some((num, trim_ws(s[j + 1:].to_owned())))
+    }
+    return None
+  }
   if s.has_prefix("第") {
     let rest = s[1:].to_owned()
     let mut j = 0
@@ -699,6 +735,24 @@ fn is_section_heading(line : String) -> Bool {
   }
   if is_heading_text(s) {
     return true
+  }
+  // 罗马数字章节：Ⅰ、单选题 / Ⅱ. 多选题（U+2160..U+216B）
+  if s[0] >= 0x2160 && s[0] <= 0x216B {
+    let mut j = 0
+    while j < s.length() && s[j] >= 0x2160 && s[j] <= 0x216B {
+      j = j + 1
+    }
+    if j < s.length() &&
+      (
+        s[j] == '、' ||
+        s[j] == '.' ||
+        s[j] == '．' ||
+        s[j] == '：' ||
+        s[j] == ':'
+      ) {
+      return is_heading_text(trim_ws(s[j + 1:].to_owned()))
+    }
+    return false
   }
   if is_chinese_numeral(s[0].to_int().unsafe_to_char()) {
     let mut j = 0
@@ -928,6 +982,28 @@ fn parse_answer_value(rest : String) -> String {
   if is_judge_word(s) {
     return s
   }
+  // 空格分隔多选："a c d"、"A C"（每段都是单个字母才成立，
+  // "Beijing City" 这类文本答案不误拆）
+  let segs : Array[String] = []
+  for seg in s.split(" ") {
+    segs.push(seg.to_owned())
+  }
+  if segs.length() >= 2 {
+    let mut all_single = true
+    let mut letters = ""
+    for seg in segs {
+      let t = trim_ws(seg)
+      if t.length() == 1 && letter_index(t[0].to_int().unsafe_to_char()) >= 0 {
+        letters = letters +
+          index_letter(letter_index(t[0].to_int().unsafe_to_char()))
+      } else if !t.is_empty() {
+        all_single = false
+      }
+    }
+    if all_single && letters.length() >= 2 {
+      return letters
+    }
+  }
   // 首个空格前的 token
   let mut token_end = s.length()
   let mut i = 0
@@ -1115,7 +1191,11 @@ fn is_summary_heading(line : String) -> Bool {
   s == "试题答案" ||
   s == "答案表" ||
   s == "参考答案：" ||
-  s == "答案汇总："
+  s == "答案汇总：" ||
+  s == "【参考答案】" ||
+  s == "【答案】" ||
+  s == "【答案汇总】" ||
+  s == "[参考答案]"
 }
 
 ///|
@@ -1200,6 +1280,116 @@ fn embedded_answer(stem : String) -> String {
     i = i + 1
   }
   ""
+}
+
+///|
+/// 从解析文本提取明确结论式答案："故选B"、"因此选C"、"答案为D"、
+/// "正确选项是B"。只认强结论短语，逐项分析（"A选项错误"）不提取；
+/// 多处结论不一致时取最后一处（解析结论通常在末尾）。
+fn explanation_answer(expl : String) -> String {
+  let markers = [
+    "故选", "因此选", "所以选", "答案为", "答案是", "正确选项是",
+    "正确选项为", "应选",
+  ]
+  let mut found = ""
+  let mut i = 0
+  while i < expl.length() {
+    for m in markers {
+      if i + m.length() <= expl.length() && expl[i:i + m.length()] == m {
+        let mut j = i + m.length()
+        while j < expl.length() &&
+              (expl[j] == '：' || expl[j] == ':' || expl[j] == ' ') {
+          j = j + 1
+        }
+        let mut letters = ""
+        while j < expl.length() &&
+              letter_index(expl[j].to_int().unsafe_to_char()) >= 0 &&
+              letters.length() < 8 {
+          letters = letters +
+            index_letter(letter_index(expl[j].to_int().unsafe_to_char()))
+          j = j + 1
+        }
+        // 字母后紧跟汉字且不是句末标点时多半是英文单词，不提取
+        if !letters.is_empty() &&
+          (
+            j >= expl.length() ||
+            expl[j] == '。' ||
+            expl[j] == '，' ||
+            expl[j] == ',' ||
+            expl[j] == '；' ||
+            expl[j] == ';' ||
+            expl[j] == ' ' ||
+            expl[j] == '）' ||
+            expl[j] == ')'
+          ) {
+          found = letters
+        }
+      }
+    }
+    i = i + 1
+  }
+  found
+}
+
+///|
+/// 解析汇总分发："解析：1.甲正确。2.乙正确。" 一行含多题解析时，
+/// 按题号拆分返回 (题号, 解析)；不是汇总式返回空数组。
+/// 要求从 1 或连续递增题号开始且至少两段，避免误拆单题解析枚举。
+fn explanation_summary_parts(text : String) -> Array[(Int32, String)] {
+  let parts : Array[(Int32, String)] = []
+  let mut i = 0
+  let mut expect = -1
+  let mut cur_num = -1
+  let mut cur_start = 0
+  while i < text.length() {
+    if text[i] >= '0' &&
+      text[i] <= '9' &&
+      (
+        i == 0 ||
+        text[i - 1] == '。' ||
+        text[i - 1] == '；' ||
+        text[i - 1] == ';' ||
+        text[i - 1] == ' '
+      ) {
+      let start = i
+      while i < text.length() && text[i] >= '0' && text[i] <= '9' {
+        i = i + 1
+      }
+      if i < text.length() &&
+        (
+          text[i] == '.' ||
+          text[i] == '、' ||
+          text[i] == '：' ||
+          text[i] == ':'
+        ) &&
+        !(i + 1 < text.length() && text[i + 1] >= '0' && text[i + 1] <= '9') {
+        let num = parse_int(text[start:i].to_owned())
+        if num > 0 && (expect < 0 || num == expect) {
+          if cur_num > 0 {
+            parts.push((cur_num, trim_ws(text[cur_start:start].to_owned())))
+          } else if start > 0 {
+            // 题号前有正文：不是纯汇总
+            return []
+          }
+          cur_num = num
+          expect = num + 1
+          cur_start = i + 1
+          i = i + 1
+          continue
+        }
+      }
+      continue
+    }
+    i = i + 1
+  }
+  if cur_num > 0 {
+    parts.push((cur_num, trim_ws(text[cur_start:].to_owned())))
+  }
+  if parts.length() >= 2 {
+    parts
+  } else {
+    []
+  }
 }
 
 ///|
@@ -1383,33 +1573,52 @@ pub fn parse_quiz(content : String) -> Array[Question] {
       in_summary = true
       continue
     }
-    // 答案汇总单行："参考答案：1.B 2.C"
-    if trimmed.has_prefix("参考答案：") ||
+    // 答案汇总单行："参考答案：1.B 2.C"、"答案：1.B 2.C"、
+    // "【参考答案】1.A 2.B"（真实试卷文末汇总常用这几种写法）。
+    // 要求至少两对、或一对且题号不等于当前题序，避免把本题
+    // 「答案：1.B」式单题答案误当汇总；冒号后纯汇总才成立。
+    let summary_prefix_len = if trimmed.has_prefix("参考答案：") ||
       trimmed.has_prefix("参考答案:") ||
       trimmed.has_prefix("答案汇总：") ||
       trimmed.has_prefix("答案汇总:") {
-      let pairs = parse_summary_pairs(trimmed)
-      if pairs.length() >= 1 {
+      5
+    } else if trimmed.has_prefix("【参考答案】") {
+      6
+    } else if trimmed.has_prefix("【答案】") {
+      4
+    } else if trimmed.has_prefix("答案：") || trimmed.has_prefix("答案:") {
+      3
+    } else {
+      0
+    }
+    if summary_prefix_len > 0 {
+      let rest = trim_ws(trimmed[summary_prefix_len:].to_owned())
+      let pairs = parse_summary_pairs(rest)
+      if (
+          pairs.length() >= 2 ||
+          (pairs.length() == 1 && summary_prefix_len >= 5)
+        ) &&
+        is_pure_summary_line(rest) {
         for pair in pairs {
           summary.push(pair)
         }
         continue
       }
-      // 畸形汇总（如范围与答案个数不符 1-999：AAAA、倒序 3-1：ABC）：
-      // 冒号后以数字开头的是汇总尝试，整行丢弃，不当作本题文本答案
-      let colon = 5 // 「参考答案：」「答案汇总:」等前缀均为 5 字
-      let rest = trim_ws(trimmed[colon:].to_owned())
-      if !rest.is_empty() &&
-        (
-          (rest[0] >= '0' && rest[0] <= '9') ||
+      if summary_prefix_len >= 5 {
+        // 畸形汇总（如范围与答案个数不符 1-999：AAAA、倒序 3-1：ABC）：
+        // 冒号后以数字开头的是汇总尝试，整行丢弃，不当作本题文本答案
+        if !rest.is_empty() &&
           (
-            (rest[0] == '-' || rest[0] == '+') &&
-            rest.length() > 1 &&
-            rest[1] >= '0' &&
-            rest[1] <= '9'
-          )
-        ) {
-        continue
+            (rest[0] >= '0' && rest[0] <= '9') ||
+            (
+              (rest[0] == '-' || rest[0] == '+') &&
+              rest.length() > 1 &&
+              rest[1] >= '0' &&
+              rest[1] <= '9'
+            )
+          ) {
+          continue
+        }
       }
     }
     // 章节标题：跳过标题及其后说明，直到下一题号
@@ -1466,7 +1675,32 @@ pub fn parse_quiz(content : String) -> Array[Question] {
             continue
           }
         }
-        if committed {
+        // 材料/母题：当前只有题干、无选项无答案无解析时，
+        // 它是下一题的材料前缀，并入下一题题干，不单独成幻影题，
+        // 也不丢弃（阅读材料题的题干完整性）。
+        // 首题前言（started 但未 committed）仍按前言丢弃。
+        let mut material_prefix : Array[String] = []
+        let stem_joined = stem_parts.join("")
+        let looks_material = stem_joined.contains("材料") ||
+          stem_joined.contains("阅读") ||
+          stem_joined.contains("根据") ||
+          stem_joined.contains("下文") ||
+          stem_joined.contains("短文") ||
+          stem_joined.contains("完成下列") ||
+          (stem_joined.contains("回答") && stem_joined.contains("题"))
+        if options.is_empty() &&
+          answer.is_empty() &&
+          explanation_parts.is_empty() &&
+          !stem_parts.is_empty() &&
+          (
+            looks_material ||
+            (
+              committed &&
+              (trimmed.has_prefix("(") || trimmed.has_prefix("（"))
+            )
+          ) {
+          material_prefix = stem_parts
+        } else if committed {
           questions.push({
             index: questions.length() + 1,
             stem: stem_parts.join(""),
@@ -1478,7 +1712,10 @@ pub fn parse_quiz(content : String) -> Array[Question] {
           })
         }
         let (stem_text, inline_opts) = split_stem_inline(s)
-        stem_parts = if stem_text.is_empty() { [] } else { [stem_text] }
+        stem_parts = material_prefix
+        if !stem_text.is_empty() {
+          stem_parts.push(stem_text)
+        }
         options = []
         answer = ""
         explanation_parts = []
@@ -1633,12 +1870,51 @@ pub fn parse_quiz(content : String) -> Array[Question] {
       conflicting_answers,
     })
   }
-  // 题干内嵌答案（（ B ）式）填空缺
+  // 解析汇总分发：最后一题解析里含 "1.…2.…" 多题解析时拆回各题
+  if !questions.is_empty() {
+    let last_q = questions[questions.length() - 1]
+    let parts = explanation_summary_parts(last_q.explanation)
+    if parts.length() >= 2 &&
+      parts[0].0 == 1 &&
+      parts.length() <= questions.length() {
+      let mut applied = true
+      for part in parts {
+        if part.0 - 1 >= questions.length() {
+          applied = false
+        }
+      }
+      if applied {
+        for part in parts {
+          let q = questions[part.0 - 1]
+          questions[part.0 - 1] = {
+            index: q.index,
+            stem: q.stem,
+            options: q.options,
+            answer: q.answer,
+            explanation: if q.explanation.is_empty() ||
+              part.0 == questions.length() {
+              part.1
+            } else {
+              q.explanation
+            },
+            duplicate_labels: q.duplicate_labels,
+            conflicting_answers: q.conflicting_answers,
+          }
+        }
+      }
+    }
+  }
+  // 题干内嵌答案（（ B ）式）/ 解析结论（故选B）填空缺
   let mut qi = 0
   while qi < questions.length() {
     let q = questions[qi]
     if q.answer.is_empty() {
-      let embedded = embedded_answer(q.stem)
+      let embedded0 = embedded_answer(q.stem)
+      let embedded = if embedded0.is_empty() {
+        explanation_answer(q.explanation)
+      } else {
+        embedded0
+      }
       if !embedded.is_empty() {
         questions[qi] = {
           index: q.index,

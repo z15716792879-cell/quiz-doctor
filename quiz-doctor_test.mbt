@@ -945,3 +945,85 @@ test "parse_quiz 超长畸形行不平方级" {
   )
   assert_true(kinds.contains("duplicate-answer"))
 }
+
+///|
+test "parse_quiz 答案汇总答案前缀与括号标题" {
+  let base = "1. 题一\nA. 甲 B. 乙 C. 丙 D. 丁\n2. 题二\nA. 甲 B. 乙 C. 丙 D. 丁\n"
+  for
+    suffix in [
+      "答案：1.A 2.B\n", "【参考答案】\n1.A 2.B\n", "【参考答案】1.A 2.B\n",
+      "【答案】1.A 2.B\n",
+    ] {
+    let qs = @quiz-doctor.parse_quiz(base + suffix)
+    assert_eq(qs.length(), 2)
+    assert_eq(qs[0].answer, "A")
+    assert_eq(qs[1].answer, "B")
+  }
+}
+
+///|
+test "parse_quiz 解析汇总分发与故选提取" {
+  let qs = @quiz-doctor.parse_quiz(
+    "1. 题一\nA. 甲 B. 乙 C. 丙 D. 丁\n答案：A\n2. 题二\nA. 甲 B. 乙 C. 丙 D. 丁\n答案：B\n解析：1.甲正确。2.乙正确。\n",
+  )
+  assert_eq(qs[0].explanation, "甲正确。")
+  assert_eq(qs[1].explanation, "乙正确。")
+  let qs2 = @quiz-doctor.parse_quiz(
+    "1. 题干\nA. 甲 B. 乙 C. 丙 D. 丁\n解析：甲错误，乙正确，故选B。\n2. 题二\nA. 甲 B. 乙 C. 丙 D. 丁\n解析：A选项错误，B选项也不对。\n",
+  )
+  assert_eq(qs2[0].answer, "B")
+  assert_eq(qs2[1].answer, "")
+}
+
+///|
+test "parse_quiz 圈号全角题号与CR换行" {
+  let qs = @quiz-doctor.parse_quiz(
+    "① 题一\nA. 甲 B. 乙 C. 丙 D. 丁\n答案：A\n解析：甲。\n② 题二\nA. 甲 B. 乙 C. 丙 D. 丁\n答案：B\n解析：乙。\n",
+  )
+  assert_eq(qs.length(), 2)
+  assert_eq(qs[1].answer, "B")
+  let qs2 = @quiz-doctor.parse_quiz(
+    "１．题一\nＡ．甲 Ｂ．乙 Ｃ．丙 Ｄ．丁\n答案：Ａ\n解析：甲。\n２．题二\nＡ．甲 Ｂ．乙 Ｃ．丙 Ｄ．丁\n答案：Ｂ\n解析：乙。\n",
+  )
+  assert_eq(qs2.length(), 2)
+  assert_eq(qs2[0].stem, "题一")
+  let qs3 = @quiz-doctor.parse_quiz(
+    "1. 题一\rA. 甲 B. 乙 C. 丙 D. 丁\r答案：A\r解析：甲。\r2. 题二\rA. 甲 B. 乙 C. 丙 D. 丁\r答案：B\r解析：乙。",
+  )
+  assert_eq(qs3.length(), 2)
+  assert_eq(qs3[1].answer, "B")
+}
+
+///|
+test "parse_quiz 罗马章节材料题与小题" {
+  let qs = @quiz-doctor.parse_quiz(
+    "Ⅰ、单选题\n1. 题一\nA. 甲 B. 乙 C. 丙 D. 丁\n答案：A\n解析：甲。\nⅡ、多选题\n2. 题二\nA. 甲 B. 乙 C. 丙 D. 丁\n答案：AB\n解析：甲乙。\n",
+  )
+  assert_eq(qs.length(), 2)
+  assert_eq(qs[0].explanation, "甲。")
+  let qs2 = @quiz-doctor.parse_quiz(
+    "阅读下面材料，回答问题。\n材料：小明有3个苹果，小红有5个。\n1. 两人共有几个？\nA. 6 B. 7 C. 8 D. 9\n答案：C\n解析：3+5=8。\n",
+  )
+  assert_eq(qs2.length(), 1)
+  assert_true(qs2[0].stem.contains("材料：小明有3个苹果"))
+  let qs3 = @quiz-doctor.parse_quiz(
+    "1. 阅读材料。\n(1) 第一小题\nA. 甲 B. 乙 C. 丙 D. 丁\n答案：A\n解析：甲。\n(2) 第二小题\nA. 甲 B. 乙 C. 丙 D. 丁\n答案：B\n解析：乙。\n",
+  )
+  assert_eq(qs3.length(), 2)
+  assert_true(qs3[0].stem.contains("阅读材料"))
+  // 普通判断题无选项不被材料逻辑误吞
+  let qs4 = @quiz-doctor.parse_quiz(
+    "1. 地球是圆的\n2. 太阳从西边升起\n参考答案：1.对 2.错\n",
+  )
+  assert_eq(qs4.length(), 2)
+  assert_eq(qs4[1].answer, "错")
+}
+
+///|
+test "parse_quiz 空格分隔多选不误拆文本答案" {
+  let qs = @quiz-doctor.parse_quiz(
+    "1. 多选\nA. 甲 B. 乙 C. 丙 D. 丁\n答案：a c d\n解析：甲丙丁。\n2. 首都是\nA. Beijing B. Shanghai C. Guangzhou D. Shenzhen\n答案：Beijing City\n解析：北京。\n",
+  )
+  assert_eq(qs[0].answer, "ACD")
+  assert_eq(qs[1].answer, "Beijing City")
+}
