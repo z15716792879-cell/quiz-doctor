@@ -401,7 +401,7 @@ test "check 手工构造小写答案归一化" {
 }
 
 ///|
-test "compute_stats index 重复时 clean 不高估" {
+test "compute_stats index 重复时 clean 按位置计" {
   let mk = fn(stem : String) -> @quiz-doctor.Question {
     {
       index: 1,
@@ -419,13 +419,15 @@ test "compute_stats index 重复时 clean 不高估" {
     issues: [
       {
         question_index: 1,
+        question_position: 1,
         kind: @quiz-doctor.IssueKind::MissingAnswer,
         message: "x",
       },
     ],
   }
+  // 两题 index 都是 1，但问题只针对位置 1，另一题仍算干净
   let stats = @quiz-doctor.compute_stats(qs, report)
-  assert_eq(stats.clean_questions, 0)
+  assert_eq(stats.clean_questions, 1)
 }
 
 ///|
@@ -579,4 +581,174 @@ test "parse_quiz 答案在选项前与多段解析保留" {
   )
   assert_eq(qs[0].options.length(), 4)
   assert_eq(qs[0].explanation, "第一版。第二版。")
+}
+
+///|
+test "check Unicode 空白与组合字符查重" {
+  // NBSP/零宽空格差异、预组合 é 与组合重音都算重复题
+  let content = "1. Café 在哪里？\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n答案：A\n解析：略\n2. Cafe\u{301} 在哪里\u{200B}\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n答案：A\n解析：略\n3. 中国的\u{00A0}首都是哪里\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n答案：A\n解析：略\n4. 中国的首都是哪里？\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n答案：A\n解析：略\n"
+  let kinds = kinds_of(
+    @quiz-doctor.check_quiz(content, @quiz-doctor.default_options()),
+  )
+  let mut dups = 0
+  for k in kinds {
+    if k == "duplicate-question" {
+      dups = dups + 1
+    }
+  }
+  assert_eq(dups, 2)
+}
+
+///|
+test "parse_quiz NBSP 选项与 emoji 文本答案" {
+  let qs = @quiz-doctor.parse_quiz(
+    "1. 首都？\nA.\u{00A0}上海\nB.\u{00A0}北京\nC. 广州\nD. 深圳\n答案：北京\n解析：略\n\n2. 哪种水果是红色的？\nA. 🍌\nB. 🍎\nC. 🍇\nD. 🍐\n答案：🍎\n解析：略\n",
+  )
+  assert_eq(qs[0].options[1], "北京")
+  let report = @quiz-doctor.check_questions(qs, @quiz-doctor.default_options())
+  assert_eq(report.issues.length(), 0)
+  let stats = @quiz-doctor.compute_stats(qs, report)
+  assert_eq(stats.answer_counts[1], 2)
+}
+
+///|
+test "parse_quiz HTML 实体与 Markdown 内联标记" {
+  let qs = @quiz-doctor.parse_quiz(
+    "1. Tom &amp; Jerry &lt;动画&gt; *斜体* `代码` [链接](https://example.com) ~~删除~~ 2*3 等于？\nA. 猫 &amp; 鼠\nB. 狗\nC. 鸟\nD. 鱼\n答案：A\n解析：&quot;经典&quot; &#65;&#x42;\n",
+  )
+  assert_eq(
+    qs[0].stem,
+    "Tom & Jerry <动画> 斜体 代码 链接 删除 2*3 等于？",
+  )
+  assert_eq(qs[0].options[0], "猫 & 鼠")
+  assert_eq(qs[0].explanation, "\"经典\" AB")
+}
+
+///|
+test "parse_quiz 表格答案列在选项前与转义竖线" {
+  let content = "| 题干 | 答案 | A | B | C | D | 解析 |\n|---|---|---|---|---|---|---|\n| 首都？ | B | 上海 | 北京 | 广州 | 深圳 | 略 |\n| a \\| b 是什么？ | A | 甲 | 乙 | 丙 | 丁 | 略 |\n"
+  let qs = @quiz-doctor.parse_quiz(content)
+  assert_eq(qs.length(), 2)
+  assert_eq(qs[0].options.length(), 4)
+  assert_eq(qs[0].options[1], "北京")
+  assert_eq(qs[1].stem, "a | b 是什么？")
+  let report = @quiz-doctor.check_questions(qs, @quiz-doctor.default_options())
+  assert_eq(report.issues.length(), 0)
+}
+
+///|
+test "check 纯标点答案按缺答案且数字填空合法" {
+  let mk = fn(answer : String) -> @quiz-doctor.Question {
+    {
+      index: 1,
+      stem: "填空",
+      options: [],
+      answer,
+      explanation: "略",
+      duplicate_labels: "",
+      conflicting_answers: "",
+    }
+  }
+  let bad = @quiz-doctor.check_questions(
+    [mk("!!!")],
+    @quiz-doctor.default_options(),
+  )
+  assert_true(kinds_of(bad).contains("missing-answer"))
+  let bad_stats = @quiz-doctor.compute_stats([mk("!!!")], bad)
+  assert_eq(bad_stats.missing_answer, 1)
+  let ok = @quiz-doctor.check_questions(
+    [mk("123")],
+    @quiz-doctor.default_options(),
+  )
+  assert_eq(ok.issues.length(), 0)
+}
+
+///|
+test "check 只有 Unicode 空白的字段按空处理" {
+  let q : @quiz-doctor.Question = {
+    index: 1,
+    stem: "\n",
+    options: ["\u{00A0}", "乙", "丙", "丁"],
+    answer: "B",
+    explanation: "\u{00A0}\u{200B}",
+    duplicate_labels: "",
+    conflicting_answers: "",
+  }
+  let kinds = kinds_of(
+    @quiz-doctor.check_questions([q], @quiz-doctor.default_options()),
+  )
+  assert_true(kinds.contains("empty-stem"))
+  assert_true(kinds.contains("empty-option"))
+  assert_true(kinds.contains("missing-explanation"))
+}
+
+///|
+test "parse_quiz 乱序选项按字母归位" {
+  let qs = @quiz-doctor.parse_quiz(
+    "1. 题干？\nB. 乙\nA. 甲\nD. 丁\nC. 丙\n答案：A\n解析：略\n\n2. 题干二？\nC. 丙\nA. 甲\nB. 乙\nD. 丁\n答案：C\n解析：略\n",
+  )
+  assert_eq(qs[0].stem, "题干？")
+  assert_eq(qs[0].options, ["甲", "乙", "丙", "丁"])
+  assert_eq(qs[1].options, ["甲", "乙", "丙", "丁"])
+  let report = @quiz-doctor.check_questions(qs, @quiz-doctor.default_options())
+  assert_eq(report.issues.length(), 0)
+}
+
+///|
+test "parse_quiz 缺答案题后接判断题不吞题" {
+  let content = "1. 单选\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n答案：A\n解析：略\n2. 多选\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n答案：AB\n解析：略\n3. 缺答案\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n解析：略\n4. 判断\n答案：对\n解析：略\n5. 文本映射\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n答案：乙\n解析：略\n6. 文本不映射\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n答案：戊\n解析：略\n7. 重复字母\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n答案：AA\n解析：略\n"
+  let qs = @quiz-doctor.parse_quiz(content)
+  assert_eq(qs.length(), 7)
+  let report = @quiz-doctor.check_questions(qs, @quiz-doctor.default_options())
+  let stats = @quiz-doctor.compute_stats(qs, report)
+  // 统计恒等式：单选+多选+缺答案 = 总题数
+  assert_eq(
+    stats.single_choice + stats.multiple_choice + stats.missing_answer,
+    7,
+  )
+  assert_eq(stats.missing_answer, 1)
+  assert_eq(stats.multiple_choice, 1)
+  assert_eq(stats.clean_questions, 4)
+}
+
+///|
+test "parse_quiz 只有答案汇总不造幻影题" {
+  assert_eq(@quiz-doctor.parse_quiz("参考答案：1.B 2.C\n").length(), 0)
+  assert_eq(@quiz-doctor.parse_quiz("参考答案\n1.B 2.C\n").length(), 0)
+  let kinds = kinds_of(
+    @quiz-doctor.check_quiz(
+      "参考答案：1.B 2.C\n",
+      @quiz-doctor.default_options(),
+    ),
+  )
+  assert_eq(kinds, ["empty-quiz-bank"])
+}
+
+///|
+test "questions_to_json 转义 DEL 与行分隔符" {
+  let q : @quiz-doctor.Question = {
+    index: 1,
+    stem: "a\u{007F}b\u{2028}c\u{2029}d🍎",
+    options: ["甲"],
+    answer: "A",
+    explanation: "",
+    duplicate_labels: "",
+    conflicting_answers: "",
+  }
+  let json = @quiz-doctor.questions_to_json([q])
+  assert_true(json.contains("\\u007f"))
+  assert_true(json.contains("\\u2028"))
+  assert_true(json.contains("\\u2029"))
+  assert_true(json.contains("🍎"))
+}
+
+///|
+test "report_to_json 含 question_position" {
+  let report = @quiz-doctor.check_quiz(
+    "1. 题干\nA. 甲\nB. 乙\n答案：C\n",
+    @quiz-doctor.default_options(),
+  )
+  let json = @quiz-doctor.report_to_json(report)
+  assert_true(json.contains("\"question_position\":1"))
+  assert_eq(report.issues[0].question_position, 1)
 }

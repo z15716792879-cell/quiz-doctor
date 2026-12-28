@@ -39,8 +39,9 @@ D. 深圳
 
 容错处理：
 
-- BOM、CRLF、Markdown 标记（`###` 标题、`-` 列表、`>` 引用、加粗）、
-  HTML 实体（`&nbsp;`、`<br>`）、全角空格缩进
+- BOM、CRLF、Markdown 标记（`###` 标题、`-` 列表、`>` 引用、加粗/斜体/
+  代码/删除线/链接）、HTML 实体（`&amp;`、`&lt;`、`&quot;`、`&#65;` 等）、
+  Unicode 空白（NBSP、全角空格、零宽空格）
 - 题号 `1.` `1、` `1)` `1：` `(1)` `【1】` `Q1.` `第1题：` `第一题` `一、题干`
   （`一、单选题` 这类章节标题不算题目）
 - 选项分隔符 `.` `、` `:` `：` `)`、括号式 `(A)` `【A】`、空格分隔，
@@ -54,7 +55,8 @@ D. 深圳
 - 文末答案汇总 `参考答案：1.B 2.C`、汇总段逐行、压缩式 `1-3：BAC`
   按题序填答案；与题内答案冲突报 `conflicting-answer`
 - 题干内嵌答案 `首都是（ B ）？`；Markdown 表格题库
-  （表头含题干/答案列）可直接解析
+  （表头含题干/答案列，答案列可在选项列前，转义竖线 `\|`、
+  序号/难度等元数据列可识别）可直接解析
 - 题干、选项、解析均可多行续写（小数/年份续行、解析中枚举的
   选项行与编号行不误拆题）；选项乱序到达时按字母归位，
   同一字母重复出现会报 `duplicate-option-label` 且不覆盖先到的一行
@@ -83,7 +85,7 @@ D. 深圳
 
 ```bash
 moon run cmd/main   # 内嵌示例：质检并输出中文报告 + Markdown + JSON
-moon test           # 运行全部测试（52 个）
+moon test           # 运行全部测试（63 个）
 ```
 
 示例输出（节选）：
@@ -106,8 +108,8 @@ moon test           # 运行全部测试（52 个）
 | `default_options()` | 默认选项：至少 4 个选项、要求解析 |
 | `render_report(report)` | 中文文本报告，每条问题附修复建议 |
 | `render_markdown(report, stats)` | Markdown 报告，适合贴进 PR/验收文档 |
-| `compute_stats(questions, report)` | 单选/多选/缺答案、A–Z 答案分布（判断/填空文本答案计入单选）、解析覆盖、error/warning、零问题题目数 |
-| `report_to_json(report)` | 报告 JSON，供 CI 脚本消费 |
+| `compute_stats(questions, report)` | 单选/多选/缺答案（三者之和=总题数）、A–Z 答案分布（判断/填空文本答案计入单选，超出选项的错误字母也计入便于发现）、解析覆盖、error/warning、零问题题目数（按位置计，序号重复不混淆） |
+| `report_to_json(report)` | 报告 JSON（含 `question_position` 位置字段），供 CI 脚本消费 |
 | `questions_to_json(questions)` | 题目 JSON 数组，供导入其他题库系统 |
 | `stats_to_json(stats)` | 统计 JSON |
 | `Report::has_errors()` / `error_count()` / `warning_count()` | CI 拦截判断与计数 |
@@ -131,6 +133,7 @@ if report.has_errors() {
 println(@quiz-doctor.report_to_json(report))
 ```
 
+大题库线性扩展（查重排序预计算、报告/JSON 拼接不平方增长）；
 宿主程序读入文件文本后调用同一组 API 即可处理真实题库；
 `cmd/main` 是可直接运行的完整示例。
 

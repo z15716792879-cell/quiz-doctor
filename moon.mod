@@ -1,6 +1,6 @@
 name = "z15716792879-cell/quiz-doctor"
 
-version = "0.5.0"
+version = "0.6.0"
 
 readme = "README.mbt.md"
 

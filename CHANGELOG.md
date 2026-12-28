@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.0 (2026-12-28)
+- 性能：大题库不再平方级——查重排序预计算 O(n log n)、clean_questions 按位置 O(n+issues)、报告/Markdown/JSON 与归一化/转义改 parts 拼接、实体/标记清理快速路径；2 万题全流程（解析+质检+统计+JSON+坏题库 Markdown/JSON）约 105s -> 约 2s，10 万题约 9s
+- Issue 新增 question_position 字段（题目位置，序号重复时统计不混淆），report_to_json 同步输出（破坏性变更，手工构造 Issue 需补字段）
+- Unicode：NBSP/零宽空格/BOM 等空白统一修剪与查重归一化；Latin 预组合字母分解（Café 与 Cafe+组合重音判重）；emoji 文本答案映射选项；JSON 转义 DEL 与 U+2028/U+2029
+- 解析修正：乱序选项（B/A/D/C、C/A/B/D）按字母归位不再误判题干续行；缺答案题后接判断题不再被解析枚举吞题；只有答案汇总不再造幻影题
+- 解析增强：HTML 实体全解码（&amp;/&lt;/&quot;/数字实体，单趟不二次解码）、Markdown 斜体/代码/删除线/链接清理、表格答案列在选项前、转义竖线 \|、序号/难度等元数据列
+- 质检修正：纯标点答案（!!!）按缺答案（数字填空 123 仍合法）；只有 Unicode 空白的题干/选项/解析按空处理
+- 测试 52 -> 63
+
 ## 0.5.0 (2026-12-28)
 - 新增规则 conflicting-answer：同一题多个不同答案不再静默覆盖（共 12 条）；Question 新增 conflicting_answers 字段，questions_to_json 同步输出（破坏性变更，手工构造 Question 需补字段）
 - 解析增强：同行多选项/题干内嵌选项、Markdown 标记与表格题库、HTML 实体、全角空格、Q/【】/中文编号题号、【A】括号选项、空格分隔选项、故选/详解/Answer/Explanation 前缀、I-Z 选项（answer_counts 扩为 A-Z 26 格）

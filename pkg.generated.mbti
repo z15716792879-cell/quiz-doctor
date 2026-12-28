@@ -32,6 +32,7 @@ pub fn stats_to_json(Stats) -> String
 #derive(Eq, @debug.Debug)
 pub(all) struct Issue {
   question_index : Int32
+  question_position : Int32
   kind : IssueKind
   message : String
 }
