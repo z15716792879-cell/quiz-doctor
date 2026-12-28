@@ -10,4 +10,11 @@ fn main {
   let report = @lib.check_quiz(sample, @lib.default_options())
   println("=== 质检报告 ===")
   println(@lib.render_report(report))
+  let questions = @lib.parse_quiz(sample)
+  let stats = @lib.compute_stats(questions, report)
+  println("=== Markdown 报告 ===")
+  println(@lib.render_markdown(report, stats))
+  println("=== JSON 导出（供 CI 消费）===")
+  println(@lib.report_to_json(report))
+  println(@lib.stats_to_json(stats))
 }
